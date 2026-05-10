@@ -47,15 +47,19 @@ RESOURCE_KEY      = 0x5b62db6d
 RESOURCE_MUL      = 0x1F
 RESOURCE_MAX      = (0xFFFFFFFF // RESOURCE_MUL)   # 138,547,332
 
-# Resources we've confirmed can be edited via the encoded/cache pair.
+# Resources we've confirmed can be edited.
 RESOURCES = [
-    'Gold',
-    'Influence',
-    'Happiness',
-    'ActionPoint',
-    'Discovery',
-    'Knowledge',
+    ('Gold',        'gold'),
+    ('Influence',   'influence'),
+    ('Happiness',   'happiness'),
+    ('ActionPoint', 'valour'),     # in-game: "Valour Points"
+    ('Discovery',   'discovery'),
+    ('Knowledge',   'knowledge'),
 ]
+RESOURCE_NAMES = [r[0] for r in RESOURCES]
+RESOURCE_FLAG_FOR = {internal: flag for internal, flag in RESOURCES}
+RESOURCE_LABEL = {internal: ('Valour' if internal == 'ActionPoint' else internal)
+                  for internal, _ in RESOURCES}
 
 # --- low-level codec ---
 def cypher(buf: bytearray) -> None:
@@ -118,34 +122,80 @@ def pack(magic: bytes, header: bytes, body: bytes, encrypt: bool, compress: bool
 # --- resource location ---
 def find_resource(body: bytes, name: str):
     """Return info about a resource, or None if not present.
-    Layout in body (one of these per resource):
-        <encoded 5B>  <cache 5B>  <id 5B>  0c 5c 01  <len+1><name>
+
+    Each resource entry is laid out as:
+        <encoded>  <cache>  <id 5B>  0c 5c 01  <len+1><name>
+
+    Three observed layouts (`enc_form`):
+      * 'xor5/c5'  — 5B XOR-encoded + 5B cache  (value ≥ 128, anti-tampered)
+      * 'xor5/c1'  — 5B XOR-encoded + 1B cache  (value < 128, anti-tampered)
+      * 'null/c1'  — single null byte (no XOR copy) + 1B cache.
+                     Used by transient resources like ActionPoint
+                     ("Valour Points") that aren't anti-tampered.
+
+    Returns (enc_off, cache_off, cache_width, cache_val, enc_raw, decoded,
+             enc_form). For 'null/c1', enc_raw and decoded are None.
     """
     pat = bytes([0x0c, 0x5c, 0x01, len(name) + 1]) + name.encode()
     m = re.search(re.escape(pat), body)
     if not m: return None
     name_idx = m.start()
-    cache_off = name_idx - 10
-    enc_off   = name_idx - 15
-    if enc_off < 0: return None
-    if body[cache_off] != 0x80 or body[enc_off] != 0x80:
-        return None
-    cache_val = struct.unpack_from('<i', body, cache_off + 1)[0]
-    enc_raw   = struct.unpack_from('<I', body, enc_off + 1)[0]
-    decoded   = decode_resource(enc_raw)
-    return (enc_off, cache_off, cache_val, enc_raw, decoded)
+    # 'xor5/c5' — 5B encoded + 5B cache + 5B id = 15 bytes
+    five_cache_off = name_idx - 10
+    five_enc_off   = name_idx - 15
+    if (five_enc_off >= 0 and body[five_enc_off] == 0x80
+            and body[five_cache_off] == 0x80):
+        cache_val = struct.unpack_from('<i', body, five_cache_off + 1)[0]
+        enc_raw   = struct.unpack_from('<I', body, five_enc_off + 1)[0]
+        return (five_enc_off, five_cache_off, 5, cache_val, enc_raw,
+                decode_resource(enc_raw), 'xor5/c5')
+    # 'xor5/c1' — 5B encoded + 1B cache + 5B id = 11 bytes
+    one_cache_off = name_idx - 6
+    one_enc_off   = name_idx - 11
+    if (one_enc_off >= 0 and body[one_enc_off] == 0x80
+            and body[one_cache_off] < 0x80):
+        cache_val = body[one_cache_off]
+        enc_raw   = struct.unpack_from('<I', body, one_enc_off + 1)[0]
+        return (one_enc_off, one_cache_off, 1, cache_val, enc_raw,
+                decode_resource(enc_raw), 'xor5/c1')
+    # 'null/c1' — null encoded byte + 1B cache + 5B id = 7 bytes (ActionPoint)
+    null_cache_off = name_idx - 6
+    null_enc_off   = name_idx - 7
+    if (null_enc_off >= 0 and body[null_enc_off] == 0x00
+            and body[null_cache_off] < 0x80):
+        cache_val = body[null_cache_off]
+        return (null_enc_off, null_cache_off, 1, cache_val, None, None,
+                'null/c1')
+    return None
 
 def patch_resource(body: bytearray, name: str, new_val: int) -> bool:
     info = find_resource(bytes(body), name)
+    label = RESOURCE_LABEL.get(name, name)
     if info is None:
-        print(f"  {name:>12}: not found in this save (skipping)")
+        print(f"  {label:>12}: not found in this save (skipping)")
         return False
-    enc_off, cache_off, cache_val, enc_raw, _ = info
-    new_enc = encode_resource(new_val)
-    body[enc_off:enc_off+5]     = b'\x80' + struct.pack('<I', new_enc)
-    body[cache_off:cache_off+5] = b'\x80' + struct.pack('<i', new_val)
-    print(f"  {name:>12}: {cache_val:>10}  →  {new_val:<10}  "
-          f"(enc 0x{enc_raw:08x} → 0x{new_enc:08x})")
+    enc_off, cache_off, cache_width, cache_val, enc_raw, _, enc_form = info
+    new_w = 1 if 0 <= new_val < 0x80 else 5
+    if new_w != cache_width:
+        sys.exit(
+            f"refusing to patch {label}: {cache_val} → {new_val} would change "
+            f"the cache encoding width ({cache_width}B → {new_w}B), shifting "
+            f"every byte after it. (Pick a value on the same side of 128, "
+            f"or add explicit byte-shift support if you need to cross it.)")
+    if enc_form == 'null/c1':
+        # No XOR-encoded copy to update — the leading null byte stays as-is.
+        body[cache_off] = new_val
+        print(f"  {label:>12}: {cache_val:>10}  →  {new_val:<10}  "
+              f"(no XOR copy; cache 1B)")
+    else:
+        new_enc = encode_resource(new_val)
+        body[enc_off:enc_off+5] = b'\x80' + struct.pack('<I', new_enc)
+        if cache_width == 5:
+            body[cache_off:cache_off+5] = b'\x80' + struct.pack('<i', new_val)
+        else:
+            body[cache_off] = new_val
+        print(f"  {label:>12}: {cache_val:>10}  →  {new_val:<10}  "
+              f"(cache {cache_width}B; enc 0x{enc_raw:08x} → 0x{new_enc:08x})")
     return True
 
 # --- hxbit varint / string codec (for companion fields) ---
@@ -208,8 +258,12 @@ def enumerate_unit_names(body: bytes):
         if not all(0x20 <= c < 0x7f for c in name_bytes): continue
         yield off, name_bytes.decode('utf-8', errors='replace')
 
-# Stats whose past-upgrade entries map directly to displayed base stats.
-# Each occurrence in `pastAttributesUps` is +1 to the corresponding base stat.
+# --- st.Unit.upgrades array (the actual stat-bonus source) ---
+# Each entry is `{a: AttributeKind (string), base: Bool, v: Int}`. UnitStats.load
+# folds these in via `addBonus(stats, a, v)`, so the displayed base stat for
+# attribute X is `class_default(X) + sum(entry.v where entry.a == X)`.
+#
+# CLI keys → AttributeKind enum names:
 BASE_STAT_KEYS = {
     'str':  'Strength',
     'dex':  'Dexterity',
@@ -218,6 +272,113 @@ BASE_STAT_KEYS = {
     'mov':  'Movement',
     'crit': 'CritHitPercent',
 }
+
+# AttributeKind names we accept as valid `a` values when parsing `upgrades`.
+# Used as a heuristic filter to recognize the upgrades array start.
+KNOWN_ATTRS = {
+    'Strength', 'Dexterity', 'Constitution', 'Willpower', 'Movement',
+    'CritHitPercent', 'CritHitDamageBonusPercent', 'MaxHealth', 'Armor',
+    'Guard', 'VisionRange', 'Morale', 'Transport',
+    'DamageBonusPercent', 'DamageReducePercent',
+    'DamageBonusOppAttack', 'DamageBonusCrossbow',
+    'DistanceBonus', 'PrecisionBonus',
+}
+
+def _looks_like_skill(s):
+    """Heuristic: skill names are short alnum identifiers starting with uppercase."""
+    if not s or len(s) > 30 or len(s) < 2: return False
+    if not all(0x20 <= ord(c) < 0x7f for c in s): return False
+    if not s[0].isalpha() or not s.replace('_', '').isalnum(): return False
+    return True
+
+def _try_parse_upgrades_block(body, off, origin_off):
+    """Parse `overrideUnitClass + upgrades + learntSkills + status + skillLevels`
+    starting at `off`. Validates by requiring `status` and `skillLevels` to be
+    empty (matches every observed companion in our saves) and that we land at
+    or before the known `originRegion` offset.
+
+    Returns dict on success, None on failure.
+    """
+    cur = off
+    try: ouc, cur = read_string(body, cur)
+    except Exception: return None
+    if ouc is not None and (len(ouc) > 30 or
+                            not all(0x20 <= ord(c) < 0x7f for c in ouc)):
+        return None
+    upgrades_lp1_off = cur
+    try: up_lp1, cur = read_varint(body, cur)
+    except Exception: return None
+    if not (0 <= up_lp1 <= 20): return None
+    upgrades = []
+    for _ in range(max(0, up_lp1 - 1)):
+        try: bm_p1, cur = read_varint(body, cur)
+        except Exception: return None
+        bm = bm_p1 - 1
+        if bm not in (0, 1): return None
+        a = None
+        if bm & 1:
+            try: a, cur = read_string(body, cur)
+            except Exception: return None
+            if a not in KNOWN_ATTRS: return None
+        if cur >= len(body): return None
+        bb = body[cur]; cur += 1
+        if bb not in (0, 1): return None
+        try: v, cur = read_varint(body, cur)
+        except Exception: return None
+        if not (-1000 <= v <= 1000): return None
+        upgrades.append({'a': a, 'base': bool(bb), 'v': v})
+    upgrades_end = cur
+    # learntSkills
+    try: sk_lp1, cur = read_varint(body, cur)
+    except Exception: return None
+    if not (1 <= sk_lp1 <= 30): return None
+    skills = []
+    for _ in range(max(0, sk_lp1 - 1)):
+        try: s, cur = read_string(body, cur)
+        except Exception: return None
+        if not _looks_like_skill(s): return None
+        skills.append(s)
+    # status (require empty for this heuristic — matches observed saves)
+    if cur >= len(body) or body[cur] != 0x01: return None
+    cur += 1
+    # skillLevels (require empty)
+    if cur >= len(body) or body[cur] != 0x01: return None
+    cur += 1
+    # The block must end at or before originRegion (which is past skinData).
+    if cur > origin_off: return None
+    # First skinData byte is a Dynamic tag — should be a small int.
+    if not (0 <= body[cur] <= 15): return None
+    return {
+        'overrideUnitClass': ouc,
+        'upgrades_lp1_off': upgrades_lp1_off,
+        'upgrades_end_off': upgrades_end,
+        'upgrades': upgrades,
+        'learntSkills': skills,
+    }
+
+def find_unit_upgrades(body, name_off, origin_off, search_window=300):
+    """Locate the upgrades array for the unit at `name_off`.
+
+    Walks past name/woman/kind/flags exactly, then heuristically scans forward
+    over the variable-length `assignedTool` reference (its hxbit `addAnyRef`
+    encoding is non-trivial: null=`00`, otherwise CLID + inline content). The
+    first offset whose `_try_parse_upgrades_block` succeeds — and lands at or
+    before the known originRegion — is the upgrades array start.
+    """
+    cur = name_off
+    _, cur = read_string(body, cur)        # name
+    cur += 1                                # woman (1 byte bool)
+    _, cur = read_string(body, cur)        # kind
+    _, cur = read_varint(body, cur)        # flags (i32)
+    flags_end = cur
+    for delta in range(0, search_window):
+        x = flags_end + delta
+        if x >= len(body): break
+        info = _try_parse_upgrades_block(body, x, origin_off)
+        if info is not None:
+            info['assignedTool_skip'] = delta
+            return info
+    return None
 
 def find_companion_block(body: bytes, name_off: int, search_limit: int = 1500):
     """Locate the field block (originRegion .. pastAttributesUps) for one Unit.
@@ -320,15 +481,15 @@ def find_companion_block(body: bytes, name_off: int, search_limit: int = 1500):
     return None
 
 def enumerate_companions(body: bytes):
-    """Return a list of dicts, one per st.Unit in body order."""
+    """Return a list of dicts, one per st.Unit in body order. Each dict
+    includes both the post-skinData block (level/ap/xp/paUps) AND the
+    pre-skinData upgrades array (the actual stat-bonus source)."""
     out = []
     for name_off, name in enumerate_unit_names(body):
         block = find_companion_block(body, name_off)
         if block is None:
             continue
         block['name'] = name
-        # `kind` is the addString right after `[woman]` (1 byte), starting
-        # at name_off + len-prefixed name. We read it for display only.
         try:
             after_name = name_off + 1 + (body[name_off] - 1)
             woman = body[after_name]; after_woman = after_name + 1
@@ -338,11 +499,69 @@ def enumerate_companions(body: bytes):
             woman = 0
         block['kind'] = kind or ''
         block['woman'] = bool(woman)
+        # Locate the upgrades array for this unit (best-effort — the
+        # heuristic depends on status/skillLevels being empty, which holds
+        # for every companion in the saves we've tested).
+        ups = find_unit_upgrades(body, name_off, block['origin_off'])
+        if ups is not None:
+            block['upgrades_lp1_off'] = ups['upgrades_lp1_off']
+            block['upgrades_end_off'] = ups['upgrades_end_off']
+            block['upgrades'] = ups['upgrades']
+            block['learntSkills'] = ups['learntSkills']
+        else:
+            block['upgrades_lp1_off'] = None
+            block['upgrades_end_off'] = None
+            block['upgrades'] = None
+            block['learntSkills'] = None
         out.append(block)
-    # 1-based index
     for i, c in enumerate(out, start=1):
         c['idx'] = i
     return out
+
+def _encode_upgrade_entry(entry):
+    """Serialize a single upgrades-array entry: bitmask byte + optional addString(a)
+    + addBool(base) + addInt(v)."""
+    a = entry.get('a')
+    bm = 1 if a is not None else 0
+    out = encode_varint(bm + 1)            # bitmask + 1
+    if bm & 1:
+        out += encode_string(a)             # addString(a)
+    out += bytes([1 if entry['base'] else 0])  # addBool(base)
+    out += encode_varint(int(entry['v']))   # addInt(v)
+    return out
+
+def rewrite_upgrades(body: bytearray, comp: dict, new_list):
+    """Replace the upgrades array (length-prefix + entries) with `new_list`.
+    Shifts subsequent body bytes by the size delta. pack() recomputes SHA-1."""
+    if comp['upgrades_lp1_off'] is None:
+        sys.exit(f"upgrades array not located for {comp['name']}; cannot patch")
+    start = comp['upgrades_lp1_off']
+    end = comp['upgrades_end_off']
+    new_blob = encode_varint(len(new_list) + 1) + b''.join(
+        _encode_upgrade_entry(e) for e in new_list)
+    body[start:end] = new_blob
+    delta = len(new_blob) - (end - start)
+    comp['upgrades'] = list(new_list)
+    comp['upgrades_end_off'] = start + len(new_blob)
+    return delta
+
+def set_upgrade_for_attr(body: bytearray, comp: dict, attr_label: str, target_v: int):
+    """Set the `upgrades` total for a given attribute label to exactly `target_v`.
+
+    Replaces all existing entries with `a == attr_label` by a single new entry
+    `{a: attr_label, base: True, v: target_v}` (or removes them entirely if
+    target_v == 0). Other entries are preserved in their original order.
+    """
+    cur = comp.get('upgrades') or []
+    cur_total = sum(int(e['v']) for e in cur if e.get('a') == attr_label)
+    others = [e for e in cur if e.get('a') != attr_label]
+    new_list = list(others)
+    if target_v != 0:
+        new_list.append({'a': attr_label, 'base': True, 'v': int(target_v)})
+    rewrite_upgrades(body, comp, new_list)
+    print(f"  {comp['name']:>10}.upgrades.{attr_label:<14}: "
+          f"{cur_total:+d} → {target_v:+d}  "
+          f"(displayed base = class_default {target_v:+d})")
 
 def resolve_companion(companions, identifier: str):
     """Match `identifier` against a 1-based index or a companion name."""
@@ -442,40 +661,178 @@ def small_int(s: str) -> int:
         raise argparse.ArgumentTypeError(f"value {v} must be >= 0")
     return v
 
+def _add_companion_flags(p):
+    """Attach the companion-target + per-stat flags to a parser. Used both by
+    the per-group sub-parser and by the global parser's --help so the flags
+    show up in `patch_save.py --help`."""
+    p.add_argument('--companion', metavar='NAME_OR_INDEX',
+                   help='target companion (1-based index or case-insensitive name). '
+                        'Repeat to patch multiple companions in one invocation; flags '
+                        'after each --companion apply to it until the next --companion.')
+    p.add_argument('--xp',            type=small_int, metavar='N')
+    p.add_argument('--aptitude',      type=small_int, metavar='N',
+                   help='set unspent aptitude points')
+    p.add_argument('--level',         type=small_int, metavar='N')
+    p.add_argument('--used-aptitude', type=small_int, metavar='N')
+    p.add_argument('--used-upgrades', type=small_int, metavar='N')
+    # Base-stat flags now write to `st.Unit.upgrades` (the source-of-truth
+    # that UnitStats.load() folds into displayed stats via addBonus). Each
+    # flag SETS the cumulative bonus for that attribute to exactly N — the
+    # displayed in-game base = class_default + N. Negative values are
+    # accepted (lowers below class default).
+    p.add_argument('--str',  dest='base_str',  type=int, metavar='N',
+                   help='set Strength upgrades-bonus to +N (displayed base = class_default + N)')
+    p.add_argument('--dex',  dest='base_dex',  type=int, metavar='N',
+                   help='set Dexterity upgrades-bonus to +N')
+    p.add_argument('--con',  dest='base_con',  type=int, metavar='N',
+                   help='set Constitution upgrades-bonus to +N')
+    p.add_argument('--wil',  dest='base_wil',  type=int, metavar='N',
+                   help='set Willpower upgrades-bonus to +N')
+    p.add_argument('--mov',  dest='base_mov',  type=int, metavar='N',
+                   help='set Movement upgrades-bonus to +N')
+    p.add_argument('--crit', dest='base_crit', type=int, metavar='N',
+                   help='set CritHitPercent upgrades-bonus to +N')
+
+# Argparse dests touched by _add_companion_flags. Used to detect an empty
+# companion group (--companion with no field flags).
+_COMPANION_INT_DESTS = ['level', 'aptitude', 'used_aptitude', 'used_upgrades', 'xp']
+_COMPANION_STAT_DESTS = ['base_str', 'base_dex', 'base_con', 'base_wil',
+                         'base_mov', 'base_crit']
+
+_GLOBAL_FLAGS_NO_VALUE   = {'--list-companions'}
+_GLOBAL_FLAGS_WITH_VALUE = {'--output', '-o'} | {f'--{flag}' for _, flag in RESOURCES}
+_COMPANION_FLAGS_WITH_VALUE = {
+    '--companion', '--xp', '--aptitude', '--level',
+    '--used-aptitude', '--used-upgrades',
+    '--str', '--dex', '--con', '--wil', '--mov', '--crit',
+}
+
+def _split_companion_groups(argv):
+    """Pre-extract global flags from anywhere in argv, then split the
+    remainder on each `--companion`.
+
+    Returns (global_argv, [companion_argv, ...]). This lets the user write
+    `-o file.dat` (or any global flag) before, between, or after companion
+    groups — each `--companion ... --xp ...` block stays self-contained
+    even if `-o` follows it.
+    """
+    global_argv = []
+    rest = []
+    i = 0
+    n = len(argv)
+    while i < n:
+        a = argv[i]
+        # Long-form `--flag=value` — classify by stem.
+        if a.startswith('--') and '=' in a:
+            stem = a.split('=', 1)[0]
+            (global_argv if stem in _GLOBAL_FLAGS_WITH_VALUE | _GLOBAL_FLAGS_NO_VALUE
+             else rest).append(a)
+            i += 1
+            continue
+        if a in _GLOBAL_FLAGS_NO_VALUE:
+            global_argv.append(a); i += 1; continue
+        if a in _GLOBAL_FLAGS_WITH_VALUE:
+            global_argv.append(a)
+            if i + 1 < n: global_argv.append(argv[i+1])
+            i += 2; continue
+        if a in _COMPANION_FLAGS_WITH_VALUE:
+            rest.append(a)
+            if i + 1 < n: rest.append(argv[i+1])
+            i += 2; continue
+        # Positional (the input .dat) — treat as global. Only one expected.
+        if not a.startswith('-'):
+            global_argv.append(a); i += 1; continue
+        # Unknown flag — let the global parser error on it.
+        global_argv.append(a); i += 1
+
+    # Split the companion-side tokens on each --companion.
+    idxs = [k for k, t in enumerate(rest) if t == '--companion']
+    if not idxs:
+        if rest:
+            stray = [t for t in rest if t.startswith('-')]
+            sys.exit(f"companion patches require --companion NAME_OR_INDEX "
+                     f"(saw {' '.join(stray) or rest})")
+        return global_argv, []
+    if idxs[0] != 0:
+        stray = rest[:idxs[0]]
+        sys.exit(f"companion-field flags before --companion: {' '.join(stray)} "
+                 f"(put them after a --companion target)")
+    groups = []
+    for i, idx in enumerate(idxs):
+        nxt = idxs[i+1] if i+1 < len(idxs) else len(rest)
+        groups.append(rest[idx:nxt])
+    return global_argv, groups
+
+def _extract_companion_patches(group_args):
+    """Collect non-None companion-field patches from a parsed group namespace."""
+    int_fields = {
+        'level':  group_args.level,
+        'ap':     group_args.aptitude,
+        'usedAp': group_args.used_aptitude,
+        'usedUpg':group_args.used_upgrades,
+        'xp':     group_args.xp,
+    }
+    int_fields = {k: v for k, v in int_fields.items() if v is not None}
+    stat_targets = {
+        'str':  group_args.base_str,
+        'dex':  group_args.base_dex,
+        'con':  group_args.base_con,
+        'wil':  group_args.base_wil,
+        'mov':  group_args.base_mov,
+        'crit': group_args.base_crit,
+    }
+    stat_targets = {k: v for k, v in stat_targets.items() if v is not None}
+    return int_fields, stat_targets
+
 def main():
+    # Global parser owns input file, --output, resources, --list-companions.
+    # Companion flags are also added so `--help` shows them all in one place,
+    # but at runtime we hand them to the per-group sub-parser instead.
     p = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('input', help='input save .dat')
     p.add_argument('--output', '-o',
                    help='output file (default: <input>_patched.dat)')
-    for r in RESOURCES:
-        p.add_argument(f'--{r.lower()}', type=resource_int, metavar='N',
-                       help=f'set {r} to N (0..{RESOURCE_MAX:,})')
-    # companion ops
+    for internal, flag in RESOURCES:
+        label = RESOURCE_LABEL[internal]
+        p.add_argument(f'--{flag}', dest=f'res_{flag}',
+                       type=resource_int, metavar='N',
+                       help=f'set {label} to N (0..{RESOURCE_MAX:,})')
     p.add_argument('--list-companions', action='store_true',
                    help='print all companions and their current state')
-    p.add_argument('--companion', metavar='NAME_OR_INDEX',
-                   help='target a specific companion for --xp/--str/etc.')
-    p.add_argument('--xp',           type=small_int, metavar='N')
-    p.add_argument('--aptitude',     type=small_int, metavar='N',
-                   help='set unspent aptitude points')
-    p.add_argument('--level',        type=small_int, metavar='N')
-    p.add_argument('--used-aptitude',type=small_int, metavar='N')
-    p.add_argument('--used-upgrades',type=small_int, metavar='N')
-    p.add_argument('--str', dest='base_str', type=small_int, metavar='N',
-                   help='set count of "Strength" past-attribute-ups (each = +1 base STR)')
-    p.add_argument('--dex', dest='base_dex', type=small_int, metavar='N',
-                   help='set count of "Dexterity" past-attribute-ups (each = +1 base DEX)')
-    p.add_argument('--con', dest='base_con', type=small_int, metavar='N',
-                   help='set count of "Constitution" past-attribute-ups (each = +1 base CON)')
-    p.add_argument('--wil', dest='base_wil', type=small_int, metavar='N',
-                   help='set count of "Willpower" past-attribute-ups (each = +1 base WIL)')
-    p.add_argument('--mov', dest='base_mov', type=small_int, metavar='N',
-                   help='set count of "Movement" past-attribute-ups (each = +1 movement points)')
-    p.add_argument('--crit', dest='base_crit', type=small_int, metavar='N',
-                   help='set count of "CritHitPercent" past-attribute-ups (each = +1% crit chance)')
-    args = p.parse_args()
+    _add_companion_flags(p)   # for --help only; consumed by the sub-parser at runtime
+
+    # Split sys.argv into pre-companion globals + one chunk per --companion.
+    raw_argv = sys.argv[1:]
+    global_argv, comp_groups = _split_companion_groups(raw_argv)
+
+    # Parse globals against the global parser. The companion flags exposed
+    # there for --help are unused here (they have no values in global_argv),
+    # but they share dests with the sub-parser, which is fine.
+    args = p.parse_args(global_argv)
+
+    # Build a sub-parser used for each --companion ... block.
+    sub = argparse.ArgumentParser(
+        prog='--companion-group', add_help=False,
+        description='per-companion patches (after each --companion)')
+    _add_companion_flags(sub)
+
+    parsed_groups = []
+    for g in comp_groups:
+        ga = sub.parse_args(g)
+        if not ga.companion:
+            sys.exit("internal: companion group missing --companion target")
+        int_fields, stat_targets = _extract_companion_patches(ga)
+        if not int_fields and not stat_targets:
+            sys.exit(f"--companion {ga.companion!r}: no field patches given for this "
+                     f"group (use --xp/--aptitude/--level/--str/--dex/--con/--wil/"
+                     f"--mov/--crit/--used-aptitude/--used-upgrades)")
+        parsed_groups.append({
+            'identifier': ga.companion,
+            'int_fields': int_fields,
+            'stat_targets': stat_targets,
+        })
 
     src = Path(args.input)
     if not src.exists(): sys.exit(f"file not found: {src}")
@@ -488,55 +845,47 @@ def main():
     print(f"  body={len(body):,} bytes")
 
     print(f"\nResources currently in save:")
-    for r in RESOURCES:
-        info = find_resource(bytes(body_ba), r)
+    for internal, _ in RESOURCES:
+        label = RESOURCE_LABEL[internal]
+        info = find_resource(bytes(body_ba), internal)
         if info:
-            _, _, cache_val, _, decoded = info
-            consistent = '✓' if decoded == cache_val else '✗ (cache/encoded mismatch)'
-            print(f"  {r:>12}: {cache_val:>10}  encoded → {decoded}  {consistent}")
+            _, _, cache_width, cache_val, _, decoded, enc_form = info
+            if enc_form == 'null/c1':
+                tail = '(no XOR copy; 1B cache)  ✓'
+            else:
+                consistent = '✓' if decoded == cache_val else '✗ (cache/encoded mismatch)'
+                tail = f"encoded → {decoded}  ({cache_width}B cache)  {consistent}"
+            print(f"  {label:>12}: {cache_val:>10}  {tail}")
         else:
-            print(f"  {r:>12}: not present")
+            print(f"  {label:>12}: not present")
 
     if args.list_companions:
         comps = enumerate_companions(bytes(body_ba))
         print(f"\nCompanions ({len(comps)} found):")
-        print(f"  {'#':>2}  {'name':<14} {'kind':<14} {'origin':<12} "
-              f"{'lvl':>3} {'ap':>3} {'used':>5} {'upg':>3} {'xp':>7}  pastAttributesUps")
+        print(f"  {'#':>2}  {'name':<14} {'kind':<14} "
+              f"{'lvl':>3} {'ap':>3} {'used':>5} {'upg':>3} {'xp':>7}  upgrades-bonuses")
         for c in comps:
-            paUps_str = ', '.join(c['paUps']) if c['paUps'] else '—'
+            ups = c.get('upgrades')
+            if ups is None:
+                upg_str = '<could not locate>'
+            elif not ups:
+                upg_str = '—'
+            else:
+                upg_str = ', '.join(
+                    f"{e['a']}{int(e['v']):+d}" + ('*' if not e['base'] else '')
+                    for e in ups)
             print(f"  {c['idx']:>2}  {c['name']:<14} {c['kind']:<14} "
-                  f"{c['origin_region']:<12} {c['level']:>3} {c['ap']:>3} "
-                  f"{c['usedAp']:>5} {c['usedUpg']:>3} {c['xp']:>7}  [{paUps_str}]")
+                  f"{c['level']:>3} {c['ap']:>3} {c['usedAp']:>5} {c['usedUpg']:>3} "
+                  f"{c['xp']:>7}  {upg_str}")
+        print("  (upgrades-bonuses: each `Attr+N` = +N to that base stat. "
+              "Trailing `*` = base:false (item/effect modifier).)")
 
-    # Build resource patch list
-    res_patches = {r: getattr(args, r.lower()) for r in RESOURCES
-                   if getattr(args, r.lower()) is not None}
+    # Build resource patch list (keyed by internal Wartales name).
+    res_patches = {internal: getattr(args, f'res_{flag}')
+                   for internal, flag in RESOURCES
+                   if getattr(args, f'res_{flag}') is not None}
 
-    # Build companion patch list
-    comp_int_fields = {
-        'level':  args.level,
-        'ap':     args.aptitude,
-        'usedAp': args.used_aptitude,
-        'usedUpg':args.used_upgrades,
-        'xp':     args.xp,
-    }
-    comp_int_fields = {k: v for k, v in comp_int_fields.items() if v is not None}
-    base_stat_targets = {
-        'str': args.base_str,  'dex':  args.base_dex,
-        'con': args.base_con,  'wil':  args.base_wil,
-        'mov': args.base_mov,  'crit': args.base_crit,
-    }
-    base_stat_targets = {k: v for k, v in base_stat_targets.items() if v is not None}
-    needs_companion = bool(comp_int_fields) or bool(base_stat_targets)
-
-    if needs_companion and not args.companion:
-        sys.exit("companion patches require --companion NAME_OR_INDEX")
-    if args.companion and not needs_companion:
-        sys.exit("--companion given without any companion-field patches "
-                 "(--xp/--aptitude/--level/--str/--dex/--con/--wil/--mov/--crit/"
-                 "--used-aptitude/--used-upgrades)")
-
-    if not res_patches and not needs_companion:
+    if not res_patches and not parsed_groups:
         if not args.list_companions:
             print("\nNo patches given. Nothing to write.")
         return
@@ -547,17 +896,28 @@ def main():
         for r, v in res_patches.items():
             patch_resource(body_ba, r, v)
 
-    # Apply companion patches
-    if needs_companion:
+    # Apply each companion group. We re-enumerate before each one so byte
+    # shifts from a prior group's upgrades rewrite stay consistent.
+    resolved_targets = []   # for verification: [(companion_name, int_fields, stat_targets), ...]
+    for grp in parsed_groups:
         comps = enumerate_companions(bytes(body_ba))
-        comp = resolve_companion(comps, args.companion)
+        comp = resolve_companion(comps, grp['identifier'])
         print(f"\nPatching companion #{comp['idx']} {comp['name']!r} ({comp['kind']}):")
-        # Apply scalar int patches first (no shift)
-        for field, val in comp_int_fields.items():
+        # Scalar int fields first (no byte shift).
+        for field, val in grp['int_fields'].items():
             patch_companion_int(body_ba, comp, field, val)
-        # Then base-stat patches (these shift bytes; do last)
-        for stat_key, val in base_stat_targets.items():
-            set_base_stat_count(body_ba, comp, stat_key, val)
+        # Then upgrades-array edits (byte-shifting). Each set_upgrade_for_attr
+        # call rewrites the full upgrades blob, so the comp dict's offsets
+        # past upgrades_end_off become stale — we re-enumerate at the start
+        # of the next group's iteration.
+        if grp['stat_targets']:
+            if comp.get('upgrades_lp1_off') is None:
+                sys.exit(f"--companion {comp['name']!r}: upgrades array could not be "
+                         f"located (heuristic failed — possibly non-empty status or "
+                         f"skillLevels). Stat patches refused to avoid corrupting save.")
+            for stat_key, val in grp['stat_targets'].items():
+                set_upgrade_for_attr(body_ba, comp, BASE_STAT_KEYS[stat_key], val)
+        resolved_targets.append((comp['name'], grp['int_fields'], grp['stat_targets']))
 
     # Determine output path
     out = Path(args.output) if args.output else src.with_name(src.stem + '_patched' + src.suffix)
@@ -570,30 +930,38 @@ def main():
     print(f"\nVerify (re-decoding the output):")
     all_ok = True
     for r, v in res_patches.items():
+        label = RESOURCE_LABEL[r]
         info = find_resource(rt_body, r)
         if info:
-            _, _, cache_val, _, decoded = info
-            ok = (cache_val == v == decoded)
+            _, _, _, cache_val, _, decoded, enc_form = info
+            if enc_form == 'null/c1':
+                ok = (cache_val == v)
+                detail = f"cache={cache_val} (no XOR copy)"
+            else:
+                ok = (cache_val == v == decoded)
+                detail = f"cache={cache_val}  encoded→{decoded}"
             if not ok: all_ok = False
-            print(f"  {r:>12}: cache={cache_val}  encoded→{decoded}  {'✓' if ok else '✗'}")
-    if needs_companion:
+            print(f"  {label:>12}: {detail}  {'✓' if ok else '✗'}")
+    if resolved_targets:
         rt_comps = enumerate_companions(rt_body)
-        rt = next((c for c in rt_comps if c['name'] == comp['name']), None)
-        if rt is None:
-            print(f"  {comp['name']}: NOT FOUND after round-trip ✗"); all_ok = False
-        else:
-            for field, expected in comp_int_fields.items():
+        for name, int_fields, stat_targets in resolved_targets:
+            rt = next((c for c in rt_comps if c['name'] == name), None)
+            if rt is None:
+                print(f"  {name}: NOT FOUND after round-trip ✗"); all_ok = False
+                continue
+            for field, expected in int_fields.items():
                 got = rt[field]
                 ok = got == expected
                 if not ok: all_ok = False
-                print(f"  {comp['name']}.{field}: {got}  {'✓' if ok else '✗ (expected '+str(expected)+')'}")
-            for stat_key, expected in base_stat_targets.items():
+                print(f"  {name}.{field}: {got}  {'✓' if ok else '✗ (expected '+str(expected)+')'}")
+            for stat_key, expected in stat_targets.items():
                 label = BASE_STAT_KEYS[stat_key]
-                got = sum(1 for s in rt['paUps'] if s == label)
+                got = sum(int(e['v']) for e in (rt.get('upgrades') or [])
+                          if e.get('a') == label)
                 ok = got == expected
                 if not ok: all_ok = False
-                print(f"  {comp['name']}.{stat_key}: {label}×{got}  "
-                      f"{'✓' if ok else '✗ (expected ×'+str(expected)+')'}")
+                print(f"  {name}.upgrades.{label}: {got:+d}  "
+                      f"{'✓' if ok else '✗ (expected '+str(expected)+')'}")
     if not all_ok:
         sys.exit("round-trip verification FAILED")
 
