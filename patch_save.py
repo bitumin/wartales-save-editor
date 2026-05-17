@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""Wartales save patcher — decode, edit resources/companions, re-encode.
+"""Wartales save patcher — decode, edit resources/companions/inventory, re-encode.
 
-Two kinds of edits are supported:
+Running with no patch flags lists the current state of the save:
+resources, companions (with stats), and player inventory items.
+
+Three kinds of edits are supported:
 
 (1) Global resources (Gold/Influence/Happiness/etc.). Each resource is
     stored twice — encoded `(value*0x1F) XOR 0x5b62db6d` plus a plaintext
@@ -23,20 +26,55 @@ Two kinds of edits are supported:
             entries in this array, which shifts subsequent body bytes
             (re-pack handles this transparently).
 
+(3) Player inventory item quantities. Each inventory entry is laid out as
+    `[encoded qty][cache qty][item-id varint][0c 5c 01][namelen+1][name]`,
+    same convention as global resources (`0c 5c 01 <name>` marker labels
+    the slot that PRECEDES it). Cross-128 patches are refused, just like
+    resources, to avoid byte-shifts.
+
+    The player can have items in multiple physical places (the party's
+    carry-on, the camp stash, sub-tabs of camp like recipes/valuables).
+    We don't try to label which is which — we just locate every "player-
+    owned" inventory run and present them as one flat TEAM inventory.
+
+    Detection is purely structural: a run is player-owned if it's preceded
+    by the `06 01 [N] 02` class-field header (always carry-on; often the
+    first array of camp). For each such anchor we also pull in any
+    subsequent runs whose first-item id is within _PLAYER_INV_ID_GAP of
+    the running max id — this catches camp sub-arrays that serialize
+    inline without their own header but get sequential UIDs. Vendor/NPC/
+    quest-container inventories sit far away in id-space and are excluded.
+
+    If the same item name appears more than once across the team (e.g.
+    RawMaterials in both carry-on and camp), `--item NAME QTY` will error
+    and list the candidates with 1-based indexes so the user can re-run
+    with the index instead.
+
 Companion targeting: `--companion NAME_OR_INDEX`. Names are matched
 case-insensitively (exact, then unique substring). Indexes are 1-based
 in the order companions appear in the save body.
 
+Item targeting: `--item NAME_OR_INDEX QTY`. Names are case-insensitive,
+exact-match or unique substring; the same name in multiple places yields
+a disambiguation error listing indexes. Indexes are 1-based across the
+flat team inventory.
+
 Examples:
 
-  # List companions and their current state:
-  python3 patch_save.py save005.dat --list-companions
+  # Show resources, companions, and the team inventory:
+  python3 patch_save.py save005.dat
 
   # Set Mikal's XP and add 6 Strength upgrades:
   python3 patch_save.py save005.dat --companion Mikal --xp 9999 --str 6
 
   # Add 99 unspent aptitude points to companion #3:
   python3 patch_save.py save005.dat --companion 3 --aptitude 99
+
+  # Set Fangs to 99 (unique name, edited wherever it lives):
+  python3 patch_save.py save005.dat --item Fangs 99
+
+  # Edit a duplicated name by index (e.g. #37 = camp's RawMaterials):
+  python3 patch_save.py save005.dat --item 37 50
 """
 import argparse, hashlib, re, struct, sys, zlib
 from pathlib import Path
@@ -133,39 +171,43 @@ def find_resource(body: bytes, name: str):
                      Used by transient resources like ActionPoint
                      ("Valour Points") that aren't anti-tampered.
 
+    A resource name (e.g. "Gold") can appear elsewhere in the body as a
+    class/type reference, NOT a resource value. We iterate every
+    `0c 5c 01 <name>` marker in body order and return the first one whose
+    preceding bytes match one of the three layouts above.
+
     Returns (enc_off, cache_off, cache_width, cache_val, enc_raw, decoded,
              enc_form). For 'null/c1', enc_raw and decoded are None.
     """
     pat = bytes([0x0c, 0x5c, 0x01, len(name) + 1]) + name.encode()
-    m = re.search(re.escape(pat), body)
-    if not m: return None
-    name_idx = m.start()
-    # 'xor5/c5' — 5B encoded + 5B cache + 5B id = 15 bytes
-    five_cache_off = name_idx - 10
-    five_enc_off   = name_idx - 15
-    if (five_enc_off >= 0 and body[five_enc_off] == 0x80
-            and body[five_cache_off] == 0x80):
-        cache_val = struct.unpack_from('<i', body, five_cache_off + 1)[0]
-        enc_raw   = struct.unpack_from('<I', body, five_enc_off + 1)[0]
-        return (five_enc_off, five_cache_off, 5, cache_val, enc_raw,
-                decode_resource(enc_raw), 'xor5/c5')
-    # 'xor5/c1' — 5B encoded + 1B cache + 5B id = 11 bytes
-    one_cache_off = name_idx - 6
-    one_enc_off   = name_idx - 11
-    if (one_enc_off >= 0 and body[one_enc_off] == 0x80
-            and body[one_cache_off] < 0x80):
-        cache_val = body[one_cache_off]
-        enc_raw   = struct.unpack_from('<I', body, one_enc_off + 1)[0]
-        return (one_enc_off, one_cache_off, 1, cache_val, enc_raw,
-                decode_resource(enc_raw), 'xor5/c1')
-    # 'null/c1' — null encoded byte + 1B cache + 5B id = 7 bytes (ActionPoint)
-    null_cache_off = name_idx - 6
-    null_enc_off   = name_idx - 7
-    if (null_enc_off >= 0 and body[null_enc_off] == 0x00
-            and body[null_cache_off] < 0x80):
-        cache_val = body[null_cache_off]
-        return (null_enc_off, null_cache_off, 1, cache_val, None, None,
-                'null/c1')
+    for m in re.finditer(re.escape(pat), body):
+        name_idx = m.start()
+        # 'xor5/c5' — 5B encoded + 5B cache + 5B id = 15 bytes
+        five_cache_off = name_idx - 10
+        five_enc_off   = name_idx - 15
+        if (five_enc_off >= 0 and body[five_enc_off] == 0x80
+                and body[five_cache_off] == 0x80):
+            cache_val = struct.unpack_from('<i', body, five_cache_off + 1)[0]
+            enc_raw   = struct.unpack_from('<I', body, five_enc_off + 1)[0]
+            return (five_enc_off, five_cache_off, 5, cache_val, enc_raw,
+                    decode_resource(enc_raw), 'xor5/c5')
+        # 'xor5/c1' — 5B encoded + 1B cache + 5B id = 11 bytes
+        one_cache_off = name_idx - 6
+        one_enc_off   = name_idx - 11
+        if (one_enc_off >= 0 and body[one_enc_off] == 0x80
+                and body[one_cache_off] < 0x80):
+            cache_val = body[one_cache_off]
+            enc_raw   = struct.unpack_from('<I', body, one_enc_off + 1)[0]
+            return (one_enc_off, one_cache_off, 1, cache_val, enc_raw,
+                    decode_resource(enc_raw), 'xor5/c1')
+        # 'null/c1' — null encoded byte + 1B cache + 5B id = 7 bytes (ActionPoint)
+        null_cache_off = name_idx - 6
+        null_enc_off   = name_idx - 7
+        if (null_enc_off >= 0 and body[null_enc_off] == 0x00
+                and body[null_cache_off] < 0x80):
+            cache_val = body[null_cache_off]
+            return (null_enc_off, null_cache_off, 1, cache_val, None, None,
+                    'null/c1')
     return None
 
 def patch_resource(body: bytearray, name: str, new_val: int) -> bool:
@@ -196,6 +238,253 @@ def patch_resource(body: bytearray, name: str, new_val: int) -> bool:
             body[cache_off] = new_val
         print(f"  {label:>12}: {cache_val:>10}  →  {new_val:<10}  "
               f"(cache {cache_width}B; enc 0x{enc_raw:08x} → 0x{new_enc:08x})")
+    return True
+
+# --- player inventory ---
+# Inventory entries use the same `0c 5c 01 <name>` marker convention as
+# global resources: the marker labels the slot that PRECEDES it. Each
+# entry is laid out as:
+#     <encoded qty>  <cache qty>  <item-id varint>  0c 5c 01  <len+1><name>
+#                                                                       (then optional `00 02` separator before next entry)
+# Three slot forms — same three the resource codec uses (`xor5/c5`,
+# `xor5/c1`, `null/c1`):
+#   * xor5/c5 — 5B XOR-encoded + 5B cache (`80 + 4B i32`) + 5B id   (15B,
+#               value ≥ 128, anti-tampered)
+#   * xor5/c1 — 5B XOR-encoded + 1B cache + 5B id                   (11B,
+#               value < 128, anti-tampered)
+#   * null/c1 — single `00` byte (no XOR copy) + 1B cache + 5B id   ( 7B,
+#               value < 128, NOT anti-tampered)
+# Item-id is a 5B varint (`80 + 4-byte LE`), identifying the item kind.
+INV_MARKER = b'\x0c\x5c\x01'
+
+def _parse_inv_slot_before(body, marker_off):
+    """Parse the (encoded_qty, cache_qty, id) slot that ENDS at marker_off
+    (the `0c` byte of an inventory name marker). Returns dict on success,
+    None on failure.
+
+    Tries the slot forms in priority order, widest first (so the 15-byte
+    xor5/c5 form is recognized before the bytes accidentally look like a
+    valid 7-byte null/c1 form). The XOR-encoded forms are accepted only
+    when the decoded value matches the cache byte exactly.
+    """
+    if marker_off < 6: return None
+    if body[marker_off-5] != 0x80: return None
+    item_id = int.from_bytes(body[marker_off-4:marker_off], 'little')
+    # xor5/c5 — 5B encoded (`80 + 4B`) + 5B cache (`80 + 4B i32`) + 5B id.
+    if (marker_off >= 15 and body[marker_off-15] == 0x80
+            and body[marker_off-10] == 0x80):
+        enc_raw = int.from_bytes(body[marker_off-14:marker_off-10], 'little')
+        cache_val = struct.unpack_from('<i', body, marker_off-9)[0]
+        decoded = decode_resource(enc_raw)
+        if decoded == cache_val:
+            return {'enc_w': 5, 'cache_w': 5,
+                    'enc_off': marker_off-15, 'enc_raw': enc_raw,
+                    'cache_off': marker_off-10, 'cache': cache_val,
+                    'id_off': marker_off-5, 'id': item_id,
+                    'slot_start': marker_off-15}
+    # 1B-cache forms below — require the cache byte to be < 0x80 (hxbit
+    # varint short form).
+    cache = body[marker_off-6]
+    if cache >= 0x80: return None
+    # xor5/c1 — 5B encoded + 1B cache + 5B id.
+    if marker_off >= 11 and body[marker_off-11] == 0x80:
+        enc_raw = int.from_bytes(body[marker_off-10:marker_off-6], 'little')
+        decoded = decode_resource(enc_raw)
+        if decoded == cache:
+            return {'enc_w': 5, 'cache_w': 1,
+                    'enc_off': marker_off-11, 'enc_raw': enc_raw,
+                    'cache_off': marker_off-6, 'cache': cache,
+                    'id_off': marker_off-5, 'id': item_id,
+                    'slot_start': marker_off-11}
+    # null/c1 — 1B null + 1B cache + 5B id.
+    if marker_off >= 7 and body[marker_off-7] == 0x00:
+        return {'enc_w': 1, 'cache_w': 1,
+                'enc_off': marker_off-7, 'enc_raw': None,
+                'cache_off': marker_off-6, 'cache': cache,
+                'id_off': marker_off-5, 'id': item_id,
+                'slot_start': marker_off-7}
+    return None
+
+# Player-owned inventory arrays are preceded by 4 bytes serializing their
+# parent class's last few fields, ending in `06 01 [N] 02` — `06` and `01`
+# stay constant across saves (verified on multiple saves with very different
+# item counts), `[N]` is a varint that differs per save (UID-counter-ish),
+# and `02` opens the inventory field itself. Carry-on always has this
+# header; the camp class's first inventory array (e.g. the valuables tab)
+# also has it. Subsequent camp sub-arrays (recipes tab, main items tab) do
+# NOT get a fresh `06 01 [N] 02` header — they're written inline after the
+# previous sub-array, with only sequential UIDs to associate them.
+def _has_player_inv_header(body, slot_start):
+    if slot_start < 4: return False
+    pre = body[slot_start-4:slot_start]
+    return pre[0] == 0x06 and pre[1] == 0x01 and pre[3] == 0x02
+
+# Camp sub-arrays (valuables, recipes, main tab, …) serialize separately but
+# their item UIDs are allocated together, so they land within a small id-gap
+# of each other. Anything further than this from the last anchor's max id is
+# considered a different inventory (NPC, vendor, etc.) and skipped. Empirical
+# floor; widen if a save shows camp sub-arrays with larger id holes between
+# them.
+_PLAYER_INV_ID_GAP = 50
+
+def _find_all_inv_runs(body):
+    """Internal: return every contiguous inventory run in body order. A run
+    is a maximal sequence of `[qty][id][marker][name]` entries where each
+    entry's slot starts exactly where the previous entry ends (including
+    the optional `00 02` separator). Includes player inventories AND every
+    vendor/NPC inventory in the save."""
+    candidates = []
+    for m in re.finditer(re.escape(INV_MARKER), body):
+        marker_off = m.start()
+        name_lp1_off = marker_off + 3
+        if name_lp1_off >= len(body): continue
+        plus1 = body[name_lp1_off]
+        if plus1 < 2 or plus1 > 31: continue
+        n = plus1 - 1
+        nb = body[name_lp1_off+1:name_lp1_off+1+n]
+        if not all(0x20 <= c < 0x7f for c in nb): continue
+        slot = _parse_inv_slot_before(body, marker_off)
+        if slot is None: continue
+        name_end = name_lp1_off + 1 + n
+        has_trailer = (name_end + 2 <= len(body) and
+                       body[name_end] == 0x00 and body[name_end+1] == 0x02)
+        entry_end = name_end + 2 if has_trailer else name_end
+        candidates.append({
+            'slot_start': slot['slot_start'],
+            'enc_w': slot['enc_w'], 'cache_w': slot['cache_w'],
+            'enc_off': slot['enc_off'], 'enc_raw': slot['enc_raw'],
+            'cache_off': slot['cache_off'], 'qty': slot['cache'],
+            'id_off': slot['id_off'], 'id': slot['id'],
+            'marker_off': marker_off, 'name': nb.decode('utf-8'),
+            'name_lp1_off': name_lp1_off, 'name_end': name_end,
+            'entry_end': entry_end, 'has_trailer': has_trailer,
+        })
+    candidates.sort(key=lambda c: c['slot_start'])
+    runs, cur = [], []
+    for c in candidates:
+        if cur and cur[-1]['entry_end'] == c['slot_start']:
+            cur.append(c)
+        else:
+            if cur: runs.append(cur)
+            cur = [c]
+    if cur: runs.append(cur)
+    return runs
+
+def find_team_inventory(body):
+    """Return every player-owned inventory entry as a single flat list,
+    sorted by body offset (and within each run, by item position).
+
+    Detection (purely structural, content-agnostic):
+      1. Find every run preceded by a `06 01 [N] 02` class-field header
+         (= `_has_player_inv_header`). These are the "anchors" — runs the
+         parent class explicitly opens as inventory fields. Always includes
+         carry-on; may include the first sub-array of a camp class.
+      2. For each anchor, walk runs in ascending-id order and pull in any
+         subsequent run whose first-item id is within _PLAYER_INV_ID_GAP of
+         the running max id. This catches camp sub-arrays (recipes, main
+         items, valuables tabs) that don't get their own `06 01 [N] 02`
+         header but get sequential UIDs from the same id-cluster.
+      3. Vendor/NPC/quest-container inventories sit far away in id-space and
+         get filtered out by step 2.
+
+    Empty list if no player-owned anchor exists.
+    """
+    runs = _find_all_inv_runs(body)
+    anchors = sorted(
+        [r for r in runs if _has_player_inv_header(body, r[0]['slot_start'])],
+        key=lambda r: r[0]['id'])
+    if not anchors:
+        return []
+    by_first_id = sorted(runs, key=lambda r: r[0]['id'])
+    selected = set()
+    for anchor in anchors:
+        selected.add(id(anchor))
+        max_id = anchor[-1]['id']
+        for r in by_first_id:
+            if id(r) in selected: continue
+            first_id = r[0]['id']
+            if first_id <= max_id: continue
+            if first_id - max_id > _PLAYER_INV_ID_GAP: break
+            selected.add(id(r))
+            max_id = r[-1]['id']
+    team_runs = sorted((r for r in runs if id(r) in selected),
+                       key=lambda r: r[0]['slot_start'])
+    return [e for r in team_runs for e in r]
+
+# Backward-compatible alias: the old single-inventory API.
+def find_inventory(body):
+    """Deprecated alias for `find_team_inventory`."""
+    return find_team_inventory(body)
+
+def resolve_inventory_item(items, identifier: str):
+    """Match `identifier` against a 1-based index or an item name (case-
+    insensitive exact, then unique substring) in the team inventory.
+
+    Aborts on no/ambiguous match. When a name matches multiple entries
+    (same item present in both carry-on and camp), the error lists the
+    candidates with their indexes so the user can re-run with the index."""
+    if identifier.isdigit():
+        i = int(identifier)
+        if 1 <= i <= len(items):
+            return items[i-1]
+        sys.exit(f"--item: index {i} out of range (1..{len(items)})")
+    needle = identifier.lower()
+    exact = [(i+1, e) for i, e in enumerate(items)
+             if e['name'].lower() == needle]
+    if len(exact) == 1: return exact[0][1]
+    if len(exact) > 1:
+        rows = ', '.join(f"#{idx}={e['name']}(id=0x{e['id']:x},qty={e['qty']})"
+                         for idx, e in exact)
+        sys.exit(f"--item {identifier!r}: matches multiple entries "
+                 f"({rows}). Use the 1-based index instead.")
+    sub = [(i+1, e) for i, e in enumerate(items)
+           if needle in e['name'].lower()]
+    if len(sub) == 1: return sub[0][1]
+    if len(sub) > 1:
+        rows = ', '.join(f"#{idx}={e['name']}(id=0x{e['id']:x},qty={e['qty']})"
+                         for idx, e in sub)
+        sys.exit(f"--item {identifier!r}: ambiguous substring "
+                 f"({rows}). Use the 1-based index or a more specific name.")
+    names = ', '.join(f"#{i+1}:{e['name']}" for i, e in enumerate(items))
+    sys.exit(f"--item {identifier!r}: not found in team inventory. "
+             f"Available: {names}")
+
+def patch_inventory_item(body: bytearray, entry: dict, new_qty: int) -> bool:
+    """Patch an inventory entry's qty (cache + XOR copy if present).
+
+    Refuses any patch that would change the cache encoding width
+    (1B ↔ 5B), since that shifts every subsequent byte in the body.
+    The encoded form (`00` null vs 5B XOR) is also preserved — we don't
+    convert between anti-tampered and non-anti-tampered slots.
+    """
+    cur_qty = entry['qty']
+    cur_cw = entry['cache_w']
+    new_cw = 5 if new_qty >= 0x80 else 1
+    if cur_cw != new_cw:
+        if cur_cw == 1:
+            sys.exit(
+                f"refusing to patch {entry['name']}: {cur_qty} → {new_qty} "
+                f"would widen the qty cache from 1B to 5B, shifting every "
+                f"byte after it. Pick a value in 0..127.")
+        else:
+            sys.exit(
+                f"refusing to patch {entry['name']}: {cur_qty} → {new_qty} "
+                f"would shrink the qty cache from 5B to 1B, shifting every "
+                f"byte after it. Pick a value ≥ 128.")
+    if cur_cw == 5:
+        body[entry['cache_off']:entry['cache_off']+5] = b'\x80' + struct.pack('<i', new_qty)
+    else:
+        body[entry['cache_off']] = new_qty
+    if entry['enc_w'] == 5:
+        new_enc = encode_resource(new_qty)
+        body[entry['enc_off']:entry['enc_off']+5] = b'\x80' + struct.pack('<I', new_enc)
+        old_enc = entry['enc_raw'] or 0
+        form = 'xor5/c5' if cur_cw == 5 else 'xor5/c1'
+        print(f"  {entry['name']:<24} {cur_qty:>10}  →  {new_qty:<10}  "
+              f"({form}; enc 0x{old_enc:08x} → 0x{new_enc:08x}; id=0x{entry['id']:x})")
+    else:
+        print(f"  {entry['name']:<24} {cur_qty:>10}  →  {new_qty:<10}  "
+              f"(null/c1; id=0x{entry['id']:x})")
     return True
 
 # --- hxbit varint / string codec (for companion fields) ---
@@ -699,8 +988,9 @@ _COMPANION_INT_DESTS = ['level', 'aptitude', 'used_aptitude', 'used_upgrades', '
 _COMPANION_STAT_DESTS = ['base_str', 'base_dex', 'base_con', 'base_wil',
                          'base_mov', 'base_crit']
 
-_GLOBAL_FLAGS_NO_VALUE   = {'--list-companions'}
+_GLOBAL_FLAGS_NO_VALUE   = set()
 _GLOBAL_FLAGS_WITH_VALUE = {'--output', '-o'} | {f'--{flag}' for _, flag in RESOURCES}
+_GLOBAL_FLAGS_WITH_2_VALUES = {'--item'}
 _COMPANION_FLAGS_WITH_VALUE = {
     '--companion', '--xp', '--aptitude', '--level',
     '--used-aptitude', '--used-upgrades',
@@ -722,7 +1012,9 @@ def _split_companion_groups(argv):
     n = len(argv)
     while i < n:
         a = argv[i]
-        # Long-form `--flag=value` — classify by stem.
+        # Long-form `--flag=value` — classify by stem. `--item=NAME` isn't
+        # supported (it takes two positional values), so route it to rest if
+        # someone tries — argparse will error on it.
         if a.startswith('--') and '=' in a:
             stem = a.split('=', 1)[0]
             (global_argv if stem in _GLOBAL_FLAGS_WITH_VALUE | _GLOBAL_FLAGS_NO_VALUE
@@ -735,6 +1027,11 @@ def _split_companion_groups(argv):
             global_argv.append(a)
             if i + 1 < n: global_argv.append(argv[i+1])
             i += 2; continue
+        if a in _GLOBAL_FLAGS_WITH_2_VALUES:
+            global_argv.append(a)
+            if i + 1 < n: global_argv.append(argv[i+1])
+            if i + 2 < n: global_argv.append(argv[i+2])
+            i += 3; continue
         if a in _COMPANION_FLAGS_WITH_VALUE:
             rest.append(a)
             if i + 1 < n: rest.append(argv[i+1])
@@ -785,7 +1082,7 @@ def _extract_companion_patches(group_args):
     return int_fields, stat_targets
 
 def main():
-    # Global parser owns input file, --output, resources, --list-companions.
+    # Global parser owns input file, --output, resources, --item.
     # Companion flags are also added so `--help` shows them all in one place,
     # but at runtime we hand them to the per-group sub-parser instead.
     p = argparse.ArgumentParser(
@@ -799,8 +1096,14 @@ def main():
         p.add_argument(f'--{flag}', dest=f'res_{flag}',
                        type=resource_int, metavar='N',
                        help=f'set {label} to N (0..{RESOURCE_MAX:,})')
-    p.add_argument('--list-companions', action='store_true',
-                   help='print all companions and their current state')
+    p.add_argument('--item', action='append', nargs=2,
+                   metavar=('NAME_OR_INDEX', 'QTY'),
+                   help='set team-inventory item qty by 1-based index or name '
+                        '(case-insensitive, exact or unique substring). Repeat '
+                        'to patch multiple items. Names that match multiple '
+                        'entries (e.g. RawMaterials in both carry-on and camp) '
+                        'error and list the indexes — re-run with the index. '
+                        'Cross-128 changes are refused.')
     _add_companion_flags(p)   # for --help only; consumed by the sub-parser at runtime
 
     # Split sys.argv into pre-companion globals + one chunk per --companion.
@@ -859,35 +1162,54 @@ def main():
         else:
             print(f"  {label:>12}: not present")
 
-    if args.list_companions:
-        comps = enumerate_companions(bytes(body_ba))
-        print(f"\nCompanions ({len(comps)} found):")
-        print(f"  {'#':>2}  {'name':<14} {'kind':<14} "
-              f"{'lvl':>3} {'ap':>3} {'used':>5} {'upg':>3} {'xp':>7}  upgrades-bonuses")
-        for c in comps:
-            ups = c.get('upgrades')
-            if ups is None:
-                upg_str = '<could not locate>'
-            elif not ups:
-                upg_str = '—'
-            else:
-                upg_str = ', '.join(
-                    f"{e['a']}{int(e['v']):+d}" + ('*' if not e['base'] else '')
-                    for e in ups)
-            print(f"  {c['idx']:>2}  {c['name']:<14} {c['kind']:<14} "
-                  f"{c['level']:>3} {c['ap']:>3} {c['usedAp']:>5} {c['usedUpg']:>3} "
-                  f"{c['xp']:>7}  {upg_str}")
-        print("  (upgrades-bonuses: each `Attr+N` = +N to that base stat. "
-              "Trailing `*` = base:false (item/effect modifier).)")
+    comps = enumerate_companions(bytes(body_ba))
+    print(f"\nCompanions ({len(comps)} found):")
+    print(f"  {'#':>2}  {'name':<14} {'kind':<14} "
+          f"{'lvl':>3} {'ap':>3} {'used':>5} {'upg':>3} {'xp':>7}  upgrades-bonuses")
+    for c in comps:
+        ups = c.get('upgrades')
+        if ups is None:
+            upg_str = '<could not locate>'
+        elif not ups:
+            upg_str = '—'
+        else:
+            upg_str = ', '.join(
+                f"{e['a']}{int(e['v']):+d}" + ('*' if not e['base'] else '')
+                for e in ups)
+        print(f"  {c['idx']:>2}  {c['name']:<14} {c['kind']:<14} "
+              f"{c['level']:>3} {c['ap']:>3} {c['usedAp']:>5} {c['usedUpg']:>3} "
+              f"{c['xp']:>7}  {upg_str}")
+    print("  (upgrades-bonuses: each `Attr+N` = +N to that base stat. "
+          "Trailing `*` = base:false (item/effect modifier).)")
+
+    team_inv = find_team_inventory(bytes(body_ba))
+    print(f"\nTeam inventory ({len(team_inv)} items"
+          f"{', no player-owned arrays located' if not team_inv else ''}):")
+    for i, e in enumerate(team_inv, start=1):
+        if e['enc_w'] == 5:
+            form = 'xor5/c5' if e['cache_w'] == 5 else 'xor5/c1'
+        else:
+            form = 'null/c1'
+        print(f"  #{i:>3}  {e['name']:<24} {e['qty']:>7}  "
+              f"id=0x{e['id']:04x}  ({form})")
 
     # Build resource patch list (keyed by internal Wartales name).
     res_patches = {internal: getattr(args, f'res_{flag}')
                    for internal, flag in RESOURCES
                    if getattr(args, f'res_{flag}') is not None}
 
-    if not res_patches and not parsed_groups:
-        if not args.list_companions:
-            print("\nNo patches given. Nothing to write.")
+    # Parse --item NAME QTY patches.
+    inv_patches = []   # list of (name_identifier, new_qty)
+    if args.item:
+        for name, qty_str in args.item:
+            try: qty = int(qty_str)
+            except ValueError:
+                sys.exit(f"--item {name!r}: not an integer: {qty_str!r}")
+            if qty < 0:
+                sys.exit(f"--item {name!r}: qty {qty} must be >= 0")
+            inv_patches.append((name, qty))
+
+    if not res_patches and not parsed_groups and not inv_patches:
         return
 
     # Apply resource patches first (no byte shifts)
@@ -918,6 +1240,24 @@ def main():
             for stat_key, val in grp['stat_targets'].items():
                 set_upgrade_for_attr(body_ba, comp, BASE_STAT_KEYS[stat_key], val)
         resolved_targets.append((comp['name'], grp['int_fields'], grp['stat_targets']))
+
+    # Apply inventory patches. Cross-128 patches are refused (handled inside
+    # patch_inventory_item), so no byte shifts — but we re-locate the team
+    # inventory before each patch in case prior companion edits shifted
+    # earlier bytes. We track (id, expected_qty) for verification since item
+    # IDs are stable across edits while indexes and even names may not be
+    # unique.
+    resolved_items = []   # [(item_id, canonical_name, expected_qty), ...]
+    if inv_patches:
+        print(f"\nApplying {len(inv_patches)} inventory patch(es):")
+        for ident, new_qty in inv_patches:
+            inv_now = find_team_inventory(bytes(body_ba))
+            if not inv_now:
+                sys.exit(f"--item {ident!r}: no player inventory located in "
+                         f"this save")
+            entry = resolve_inventory_item(inv_now, ident)
+            patch_inventory_item(body_ba, entry, new_qty)
+            resolved_items.append((entry['id'], entry['name'], new_qty))
 
     # Determine output path
     out = Path(args.output) if args.output else src.with_name(src.stem + '_patched' + src.suffix)
@@ -962,6 +1302,19 @@ def main():
                 if not ok: all_ok = False
                 print(f"  {name}.upgrades.{label}: {got:+d}  "
                       f"{'✓' if ok else '✗ (expected '+str(expected)+')'}")
+    if resolved_items:
+        rt_inv = find_team_inventory(rt_body)
+        for item_id, name, expected in resolved_items:
+            got = next((e['qty'] for e in rt_inv if e['id'] == item_id), None)
+            if got is None:
+                print(f"  Item {name} (id=0x{item_id:x}): "
+                      f"NOT FOUND after round-trip ✗")
+                all_ok = False
+                continue
+            ok = got == expected
+            if not ok: all_ok = False
+            print(f"  Item {name} (id=0x{item_id:x}): {got}  "
+                  f"{'✓' if ok else '✗ (expected '+str(expected)+')'}")
     if not all_ok:
         sys.exit("round-trip verification FAILED")
 
