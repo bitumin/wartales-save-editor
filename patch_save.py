@@ -1,80 +1,18 @@
 #!/usr/bin/env python3
-"""Wartales save patcher — decode, edit resources/companions/inventory, re-encode.
+"""Wartales save patcher — decode, edit, re-encode.
 
-Running with no patch flags lists the current state of the save:
-resources, companions (with stats), and player inventory items.
+With no flags, lists the current save state. Edits available:
+  Global   : --gold N / --influence N / ... / --suspicion F / --path-xp PATH N /
+             --item NAME QTY
+  Companion: --companion NAME_OR_INDEX then any of
+             --xp / --aptitude / --level / --rank / --str / --dex / --con / --wil /
+             --mov / --crit / --used-aptitude / --used-upgrades /
+             --gear-level / --gear-quality / --class NAME /
+             --profession NAME LEVEL / --trait NAME / --no-trait NAME
 
-Three kinds of edits are supported:
-
-(1) Global resources (Gold/Influence/Happiness/etc.). Each resource is
-    stored twice — encoded `(value*0x1F) XOR 0x5b62db6d` plus a plaintext
-    cache. We patch both. Resources whose current value is < 128 are
-    stored in a 1-byte hxbit form WITHOUT the encoded copy and are skipped
-    here to avoid byte-shifts.
-
-(2) Per-companion fields on every `st.Unit` instance. Schema recovered
-    from `hlboot.dat` (see `src/st/Unit.hx::doSerialize@7494`). Editable:
-        xp                (i32)
-        aptitudePoints    (i32, "unspent" pool)
-        level             (i32)
-        usedAptitudePoints, usedUpgrades   (i32, bookkeeping)
-        pastAttributesUps (Array<String>) — each entry is a stat name like
-            "Strength", "Dexterity", "Constitution", "Willpower",
-            "Movement", "CritHitPercent" etc. Each "Strength" entry
-            contributes +1 to the displayed base Strength, and so on.
-            --str/--dex/--con/--wil/--mov/--crit set the COUNT of those
-            entries in this array, which shifts subsequent body bytes
-            (re-pack handles this transparently).
-
-(3) Player inventory item quantities. Each inventory entry is laid out as
-    `[encoded qty][cache qty][item-id varint][0c 5c 01][namelen+1][name]`,
-    same convention as global resources (`0c 5c 01 <name>` marker labels
-    the slot that PRECEDES it). Cross-128 patches are refused, just like
-    resources, to avoid byte-shifts.
-
-    The player can have items in multiple physical places (the party's
-    carry-on, the camp stash, sub-tabs of camp like recipes/valuables).
-    We don't try to label which is which — we just locate every "player-
-    owned" inventory run and present them as one flat TEAM inventory.
-
-    Detection is purely structural: a run is player-owned if it's preceded
-    by the `06 01 [N] 02` class-field header (always carry-on; often the
-    first array of camp). For each such anchor we also pull in any
-    subsequent runs whose first-item id is within _PLAYER_INV_ID_GAP of
-    the running max id — this catches camp sub-arrays that serialize
-    inline without their own header but get sequential UIDs. Vendor/NPC/
-    quest-container inventories sit far away in id-space and are excluded.
-
-    If the same item name appears more than once across the team (e.g.
-    RawMaterials in both carry-on and camp), `--item NAME QTY` will error
-    and list the candidates with 1-based indexes so the user can re-run
-    with the index instead.
-
-Companion targeting: `--companion NAME_OR_INDEX`. Names are matched
-case-insensitively (exact, then unique substring). Indexes are 1-based
-in the order companions appear in the save body.
-
-Item targeting: `--item NAME_OR_INDEX QTY`. Names are case-insensitive,
-exact-match or unique substring; the same name in multiple places yields
-a disambiguation error listing indexes. Indexes are 1-based across the
-flat team inventory.
-
-Examples:
-
-  # Show resources, companions, and the team inventory:
-  python3 patch_save.py save005.dat
-
-  # Set Mikal's XP and add 6 Strength upgrades:
-  python3 patch_save.py save005.dat --companion Mikal --xp 9999 --str 6
-
-  # Add 99 unspent aptitude points to companion #3:
-  python3 patch_save.py save005.dat --companion 3 --aptitude 99
-
-  # Set Fangs to 99 (unique name, edited wherever it lives):
-  python3 patch_save.py save005.dat --item Fangs 99
-
-  # Edit a duplicated name by index (e.g. #37 = camp's RawMaterials):
-  python3 patch_save.py save005.dat --item 37 50
+Cross-128 edits that would change a varint width (1B↔5B) are refused.
+Edits that shift bytes (upgrades array, gear add/remove, class rename)
+trigger re-enumeration so subsequent edits land on the right offsets.
 """
 import argparse, hashlib, re, struct, sys, zlib
 from pathlib import Path
@@ -412,10 +350,6 @@ def find_team_inventory(body):
     return [e for r in team_runs for e in r]
 
 # Backward-compatible alias: the old single-inventory API.
-def find_inventory(body):
-    """Deprecated alias for `find_team_inventory`."""
-    return find_team_inventory(body)
-
 def resolve_inventory_item(items, identifier: str):
     """Match `identifier` against a 1-based index or an item name (case-
     insensitive exact, then unique substring) in the team inventory.
@@ -487,9 +421,8 @@ def patch_inventory_item(body: bytearray, entry: dict, new_qty: int) -> bool:
               f"(null/c1; id=0x{entry['id']:x})")
     return True
 
-# --- hxbit varint / string codec (for companion fields) ---
-# addInt: 0..127 → 1 byte; otherwise → 0x80 then 4-byte LE i32.
-# addString: addInt(len+1) then UTF-8 bytes; 0 means null, 1 means "".
+# --- hxbit `addInt` varint codec ---
+# 0..127 → 1B; otherwise 0x80 prefix + 4B LE i32 = 5B total.
 def varint_width(v: int) -> int:
     return 1 if 0 <= v < 0x80 else 5
 
@@ -580,11 +513,90 @@ def _looks_like_skill(s):
     if not s[0].isalpha() or not s.replace('_', '').isalnum(): return False
     return True
 
+# st.Status on-wire CLID = compute_clid("st.Status") = 0xA451 BE.
+_STATUS_CLID_BE = b'\xa4\x51'
+
+def _skip_status_array(body, p):
+    """PArray<PSerializable<st.Status>>. Each entry: addInt(uid), then either
+    (existing ref → nothing) or (new ref → addCLID(0xA451) + persist byte +
+    body: unit-ref + kind + count + tempCount + sources-array + cancelCount).
+    Returns new offset, or None on bad bytes."""
+    r = _read_addInt_safe(body, p)
+    if r is None: return None
+    n_p1, p = r
+    if not (0 <= n_p1 <= 30): return None
+    for _ in range(max(0, n_p1 - 1)):
+        r = _read_addInt_safe(body, p)
+        if r is None: return None
+        _uid, q = r
+        # New ref iff the next 2 bytes match Status's CLID. Otherwise it's
+        # an existing-ref (uid-only).
+        if q + 2 <= len(body) and bytes(body[q:q+2]) == _STATUS_CLID_BE:
+            p = q + 2
+            if p >= len(body): return None
+            persist = body[p]
+            if persist > 6: return None
+            p += 1
+            if persist in (5, 6):
+                if p >= len(body): return None
+                p += 5 if body[p] >= 0x80 else 1
+            # unit ref (assume existing — single uid byte; or null = 0x00)
+            if p >= len(body): return None
+            if body[p] == 0:
+                p += 1
+            else:
+                r = _read_addInt_safe(body, p);
+                if r is None: return None
+                _u, p2 = r
+                # If this is actually a NEW Unit ref it'd be followed by 0x91 0x6a.
+                # We don't expect that here, but bail if we see it (too complex).
+                if p2 + 2 <= len(body) and body[p2] == 0x91 and body[p2+1] == 0x6a:
+                    return None
+                p = p2
+            # kind (PString)
+            try: _, p = read_string(body, p)
+            except Exception: return None
+            # count, tempCount (PInt)
+            r = _read_addInt_safe(body, p);
+            if r is None: return None
+            _, p = r
+            r = _read_addInt_safe(body, p);
+            if r is None: return None
+            _, p = r
+            # sources (PArray<PString>)
+            r = _read_addInt_safe(body, p);
+            if r is None: return None
+            src_p1, p = r
+            for _ in range(max(0, src_p1 - 1)):
+                try: _, p = read_string(body, p)
+                except Exception: return None
+            # cancelCount (PInt)
+            r = _read_addInt_safe(body, p);
+            if r is None: return None
+            _, p = r
+        else:
+            p = q
+    return p
+
+def _skip_skill_levels_map(body, p):
+    """PMap<PString, PInt>. addInt(n+1), then n × (addString + addInt)."""
+    r = _read_addInt_safe(body, p)
+    if r is None: return None
+    n_p1, p = r
+    if not (0 <= n_p1 <= 100): return None
+    for _ in range(max(0, n_p1 - 1)):
+        try: _, p = read_string(body, p)
+        except Exception: return None
+        r = _read_addInt_safe(body, p)
+        if r is None: return None
+        _, p = r
+    return p
+
 def _try_parse_upgrades_block(body, off, origin_off):
     """Parse `overrideUnitClass + upgrades + learntSkills + status + skillLevels`
-    starting at `off`. Validates by requiring `status` and `skillLevels` to be
-    empty (matches every observed companion in our saves) and that we land at
-    or before the known `originRegion` offset.
+    starting at `off`. Walks status (Status refs) and skillLevels (str→int map)
+    rather than requiring them empty. Confirms we land at or before
+    originRegion, and that skinData's first byte (a Dynamic tag) is small.
 
     Returns dict on success, None on failure.
     """
@@ -618,6 +630,7 @@ def _try_parse_upgrades_block(body, off, origin_off):
         upgrades.append({'a': a, 'base': bool(bb), 'v': v})
     upgrades_end = cur
     # learntSkills
+    skills_lp1_off = cur
     try: sk_lp1, cur = read_varint(body, cur)
     except Exception: return None
     if not (1 <= sk_lp1 <= 30): return None
@@ -627,12 +640,12 @@ def _try_parse_upgrades_block(body, off, origin_off):
         except Exception: return None
         if not _looks_like_skill(s): return None
         skills.append(s)
-    # status (require empty for this heuristic — matches observed saves)
-    if cur >= len(body) or body[cur] != 0x01: return None
-    cur += 1
-    # skillLevels (require empty)
-    if cur >= len(body) or body[cur] != 0x01: return None
-    cur += 1
+    skills_end = cur
+    # status (PArray<PSerializable<st.Status>>) and skillLevels (PMap<String,Int>)
+    cur = _skip_status_array(body, cur)
+    if cur is None: return None
+    cur = _skip_skill_levels_map(body, cur)
+    if cur is None: return None
     # The block must end at or before originRegion (which is past skinData).
     if cur > origin_off: return None
     # First skinData byte is a Dynamic tag — should be a small int.
@@ -642,6 +655,8 @@ def _try_parse_upgrades_block(body, off, origin_off):
         'upgrades_lp1_off': upgrades_lp1_off,
         'upgrades_end_off': upgrades_end,
         'upgrades': upgrades,
+        'skills_lp1_off': skills_lp1_off,
+        'skills_end_off': skills_end,
         'learntSkills': skills,
     }
 
@@ -752,6 +767,13 @@ def find_companion_block(body: bytes, name_off: int, search_limit: int = 1500):
                     ok = False; break
                 paUps.append(s)
             if not ok: continue
+        # rank — single byte enum<st.UnitRank> at paUps_end_off.
+        # hxbit encodes enums as (constructorIndex + 1), with 0 = null.
+        # UnitRank constructors: None=0 → 1, Lieutenant=1 → 2, Captain=2 → 3.
+        rank_off = cur
+        if rank_off >= len(body): continue
+        rank_byte = body[rank_off]
+        if rank_byte > 3: continue   # invalid for this enum, retry from a later origin
         return {
             'name_off': name_off,
             'origin_region': origin,
@@ -766,42 +788,84 @@ def find_companion_block(body: bytes, name_off: int, search_limit: int = 1500):
             'paUps_strings_off': paUps_strings_off,
             'paUps': paUps,
             'paUps_end_off': cur,
+            'rank': rank_byte, 'rank_off': rank_off,
         }
     return None
 
+# Enum<st.UnitRank> mapping. Recovered from hlboot.dat type table.
+# hxbit encodes enums as (constructorIndex + 1), with 0 = null.
+UNIT_RANK_NAMES = {0: 'null', 1: 'None', 2: 'Lieutenant', 3: 'Captain'}
+UNIT_RANK_VALUES = {v.lower(): k for k, v in UNIT_RANK_NAMES.items()}
+
+# Player-recruitable classes — every `kind` you can find on a companion
+# you hire at the inn / recruit via events, grouped by weapon archetype.
+# Enemy-only catalog entries (Rioter, Legion, Inquisition, Bandit, Sailor,
+# Viking, etc.) are intentionally excluded. From hlboot.dat string indices
+# 25280-25283 + 72276-72313.
+STARTER_CLASSES = {
+    'Sword (1H)':  ['Fighter', 'Swordmaster', 'Duellist'],
+    'Bow':         ['BeastMaster', 'Bowman', 'Hunter', 'Skirmisher'],
+    'Dagger':      ['Cutthroat', 'Poisoner', 'Assassin'],
+    'Polearm':     ['Harpooner', 'Herald', 'Pikeman', 'Halberdier'],
+    'Axe (2H)':    ['Berserker', 'Executioner', 'Sentinel', 'Barbarian'],
+    'Mace':        ['Vanguard', 'Smasher', 'Brawler'],
+    'Fist':        ['Wrestler', 'Bruiser', 'Slayer', 'Bully'],
+    'Crossbow':    ['ArbalistSpe01', 'ArbalistSpe02', 'ArbalistSpe03', 'ArbalistSpe04'],
+    'Thaumaturge': ['ThaumaturgeSpe01', 'ThaumaturgeSpe02', 'ThaumaturgeSpe03', 'ThaumaturgeSpe04'],
+}
+_STARTER_CLASS_IDS = [k for v in STARTER_CLASSES.values() for k in v]
+
+def rewrite_class(body: bytearray, comp: dict, new_class: str) -> int:
+    """Replace `kind` (the companion's class). Byte-shifts everything after
+    if the new name's encoded length differs from the old. Returns the
+    byte delta."""
+    start = comp['kind_off']
+    end   = comp['kind_end_off']
+    new_blob = encode_string(new_class)
+    delta = len(new_blob) - (end - start)
+    body[start:end] = new_blob
+    print(f"  {comp['name']:>10}.class  : {comp['kind']!r:>14}  →  "
+          f"{new_class!r}  (delta {delta:+d}B)")
+    comp['kind'] = new_class
+    comp['kind_end_off'] = start + len(new_blob)
+    return delta
+
+def patch_companion_rank(body: bytearray, comp: dict, new_rank: int) -> bool:
+    """Set the companion's rank byte. No byte-shift: rank is a single u8."""
+    if not (0 <= new_rank <= 3):
+        sys.exit(f"--rank: value must be 0..3 (got {new_rank})")
+    cur = comp['rank']
+    body[comp['rank_off']] = new_rank
+    print(f"  {comp['name']:>10}.rank   : {UNIT_RANK_NAMES.get(cur,cur):>10}  →  "
+          f"{UNIT_RANK_NAMES.get(new_rank, new_rank)}")
+    return True
+
 def enumerate_companions(body: bytes):
-    """Return a list of dicts, one per st.Unit in body order. Each dict
-    includes both the post-skinData block (level/ap/xp/paUps) AND the
-    pre-skinData upgrades array (the actual stat-bonus source)."""
+    """One dict per st.Unit in body order. Captures the post-skinData block
+    (level/ap/xp/rank/paUps) plus the editable pre-skinData `kind` string
+    and best-effort `upgrades`/`learntSkills`."""
     out = []
     for name_off, name in enumerate_unit_names(body):
         block = find_companion_block(body, name_off)
         if block is None:
             continue
         block['name'] = name
-        try:
-            after_name = name_off + 1 + (body[name_off] - 1)
-            woman = body[after_name]; after_woman = after_name + 1
-            kind, _ = read_string(body, after_woman)
-        except Exception:
-            kind = '?'
-            woman = 0
+        # name → woman (1B) → kind (PString) sit at known offsets.
+        after_name = name_off + 1 + (body[name_off] - 1)
+        woman = body[after_name]
+        kind_off = after_name + 1
+        kind, kind_end = read_string(body, kind_off)
         block['kind'] = kind or ''
+        block['kind_off'] = kind_off
+        block['kind_end_off'] = kind_end
         block['woman'] = bool(woman)
-        # Locate the upgrades array for this unit (best-effort — the
-        # heuristic depends on status/skillLevels being empty, which holds
-        # for every companion in the saves we've tested).
         ups = find_unit_upgrades(body, name_off, block['origin_off'])
-        if ups is not None:
-            block['upgrades_lp1_off'] = ups['upgrades_lp1_off']
-            block['upgrades_end_off'] = ups['upgrades_end_off']
-            block['upgrades'] = ups['upgrades']
-            block['learntSkills'] = ups['learntSkills']
-        else:
-            block['upgrades_lp1_off'] = None
-            block['upgrades_end_off'] = None
-            block['upgrades'] = None
-            block['learntSkills'] = None
+        block['upgrades_lp1_off'] = ups['upgrades_lp1_off'] if ups else None
+        block['upgrades_end_off'] = ups['upgrades_end_off'] if ups else None
+        block['upgrades']         = ups['upgrades']         if ups else None
+        block['skills_lp1_off']   = ups['skills_lp1_off']   if ups else None
+        block['skills_end_off']   = ups['skills_end_off']   if ups else None
+        block['learntSkills']     = ups['learntSkills']     if ups else None
         out.append(block)
     for i, c in enumerate(out, start=1):
         c['idx'] = i
@@ -833,6 +897,80 @@ def rewrite_upgrades(body: bytearray, comp: dict, new_list):
     comp['upgrades'] = list(new_list)
     comp['upgrades_end_off'] = start + len(new_blob)
     return delta
+
+def reset_companion_build(body: bytearray, comp: dict) -> int:
+    """Emulate the in-game respecialization button: refund spent aptitude
+    back into the unspent pool, zero the spent counters, and wipe the
+    `upgrades` + `learntSkills` arrays. Class and equipment are untouched.
+
+    Order of writes is chosen so each in-place edit lands on still-valid
+    offsets: refund + counter-zero happen BEFORE the upgrades-section
+    splice (which would shift `aptitudePoints_off` / `usedAp_off` /
+    `usedUpg_off` otherwise).
+
+    Refund is skipped — with a warning — if the new aptitudePoints value
+    would cross the 1B↔5B varint boundary (write would shift bytes).
+    Returns the byte delta from the array splice.
+    """
+    if comp.get('upgrades_lp1_off') is None or comp.get('skills_lp1_off') is None:
+        sys.exit(f"--reset-build {comp['name']!r}: upgrades/learntSkills not "
+                 f"located (heuristic failed). Refusing.")
+    refund_total = comp['usedAp'] + comp['usedUpg']
+    new_ap = comp['ap'] + refund_total
+    if refund_total and varint_width(new_ap) != varint_width(comp['ap']):
+        print(f"  {comp['name']:>10}.refund : SKIPPED  ({comp['ap']} + "
+              f"{refund_total} = {new_ap} would change varint width). "
+              f"Use --aptitude {new_ap} to set manually.")
+    elif refund_total:
+        body[comp['ap_off']:comp['ap_off'] + varint_width(comp['ap'])] = encode_varint(new_ap)
+        print(f"  {comp['name']:>10}.refund : aptitude {comp['ap']} + {refund_total} → {new_ap}")
+    if varint_width(comp['usedAp']) == 1:
+        body[comp['usedAp_off']] = 0
+    if varint_width(comp['usedUpg']) == 1:
+        body[comp['usedUpg_off']] = 0
+    start = comp['upgrades_lp1_off']
+    end   = comp['skills_end_off']
+    old_bytes = end - start
+    n_up = len(comp['upgrades'] or [])
+    n_sk = len(comp['learntSkills'] or [])
+    body[start:end] = b'\x01\x01'                       # both arrays now empty
+    delta = 2 - old_bytes
+    print(f"  {comp['name']:>10}.reset  : upgrades ×{n_up} → 0, "
+          f"learntSkills ×{n_sk} → 0  (delta {delta:+d}B)")
+    return delta
+
+def clear_companion_equipment(body: bytearray, comp: dict) -> int:
+    """Replace every NEW-ref equipment slot with a single null byte (0x00),
+    unequipping every wielded item. Existing-ref and already-null slots are
+    untouched. Iterates slots in REVERSE so byte shifts from later splices
+    don't invalidate earlier slot positions in this pass. Returns total
+    byte delta.
+
+    Items that were ONLY referenced from this unit's equipment slots are
+    fully removed from the save. Items also referenced elsewhere (rare for
+    personal gear) would have those refs dangle — game might handle this
+    gracefully or not. Combine cautiously with --class changes.
+    """
+    slots = find_companion_equipment(bytes(body), comp)
+    if not slots: return 0
+    # Compute slot_start for each slot (start of this slot's first byte).
+    p = comp['rank_off'] + 1
+    spans = []
+    for s in slots:
+        if s is None: break
+        spans.append((p, s['next_off'], s))
+        p = s['next_off']
+    total_delta = 0
+    cleared = []
+    for start, end, s in reversed(spans):
+        if s['kind'] != 'new': continue
+        body[start:end] = b'\x00'
+        total_delta += 1 - (end - start)
+        cleared.append(f"{s['slot']}({s['item_kind']})")
+    if cleared:
+        print(f"  {comp['name']:>10}.unequip: cleared {len(cleared)} slot(s) "
+              f"({', '.join(reversed(cleared))})  (delta {total_delta:+d}B)")
+    return total_delta
 
 def set_upgrade_for_attr(body: bytearray, comp: dict, attr_label: str, target_v: int):
     """Set the `upgrades` total for a given attribute label to exactly `target_v`.
@@ -901,37 +1039,771 @@ def patch_companion_int(body: bytearray, comp: dict, field: str, new_val: int):
     print(f"  {comp['name']:>10}.{field:<7}: {cur_val:>8}  →  {new_val:<8}")
     return True
 
-def rewrite_pastAttributesUps(body: bytearray, comp: dict, new_list):
-    """Replace the entire pastAttributesUps array with `new_list` (list of strings).
+# --- per-companion equipment (weapon/armor/helmet/trinkets) ---
+# Following Unit.doSerialize, after the rank byte come 9 PSerializable
+# refs in this fixed order:
+#   weapon, secondaryWeapon, left, armor, helmet,
+#   trinket0, trinket1, trinket2, trinket3
+# Each ref is encoded as:
+#   null:        addByte(0)                   — 1B
+#   existing:    addInt(s.__uid)              — 1B (uid<128) or 5B
+#   new ref:     addInt(s.__uid)              — 1B/5B
+#                + addCLID(CLIDS[clid])       — 2B BE (Item subclasses
+#                                                always have CLIDS != 0)
+#                + persist byte (1B, typically 1 = None for items)
+#                + class-specific body (kind, level, quality, ...)
+#
+# We tell "new" from "existing" by peeking the two bytes after the uid:
+# if they match a known Item-subclass on-wire CLID, it's a new ref and
+# we descend; otherwise the uid was an existing ref.
 
-    Shifts all subsequent body bytes by the size delta. Updates `comp` in place
-    so callers may continue to reference its (now relative) offsets.
+ITEM_CLIDS_BE = {
+    # on-wire CLID (BE) → human label for the Item subclass
+    b'\x0c\x5c': 'Item',           # st.Item (base — uncommon as instance)
+    b'\x7e\xf7': 'Armor',          # st.item.Armor
+    b'\x3e\x79': 'Helmet',         # st.item.Helmet
+    b'\x0d\xb7': 'Tool',           # st.item.Tool
+    b'\x33\xc1': 'BrewBarrel',     # st.item.BrewBarrel
+    b'\x1f\x7c': 'Weapon',         # st.item.Weapon
+    b'\xd9\xcc': 'Consumable',     # st.item.Consumable
+}
+
+# Per-subclass list of fields that follow `persist, kind, flags` in the
+# body. We need the offsets of `level`/`quality` to expose them as
+# in-place edits, so we record where to find them per subclass.
+_ITEM_BODY_LAYOUT = {
+    # subclass → list of (field_name, kind), where kind is one of:
+    #   'addInt' — varint (1 or 5 bytes)
+    #   'addString' — varint len+1 + utf-8
+    #   'addArrayString' — empty array (just `01`) or full read (we only
+    #                       support empty here)
+    #   'addArrayItem' — array of Item refs (we walk recursively)
+    #   'addArrayPObj_oils' — Weapon.oils array (skip without parsing)
+    #   'addArrayPObj_barrels' — BrewBarrel.barrels (skip)
+    #   'ref' — PSerializable ref (Tool/BrewBarrel inventory, etc.)
+    # 'level' and 'quality' fields are captured so the patcher can edit
+    # them; everything else is just walked-past.
+    'Armor':      [('quality','addInt'), ('level','addInt'), ('damages','addInt'),
+                    ('slots','addArrayItem'),
+                    ('color','addInt'), ('colorBottom','addInt')],
+    'Helmet':     [('quality','addInt'), ('level','addInt'), ('damages','addInt'),
+                    ('slots','addArrayItem'),
+                    ('color','addInt'), ('colorBottom','addInt'),
+                    ('sealSrc','addString')],
+    'Weapon':     [('quality','addInt'), ('level','addInt'),
+                    ('oils','addArrayPObj_oils')],
+    'Consumable': [('usage','addInt')],
+    'Tool':       [('inventory','ref'), ('selectedUnits','addArrayString'),
+                    ('specialCounter','addInt')],
+    'BrewBarrel': [('inventory','ref'), ('selectedUnits','addArrayString'),
+                    ('specialCounter','addInt'),
+                    ('barrels','addArrayPObj_barrels')],
+    'Item':       [],
+}
+
+EQUIPMENT_SLOT_NAMES = [
+    'weapon', 'secondaryWeapon', 'left',
+    'armor', 'helmet',
+    'trinket0', 'trinket1', 'trinket2', 'trinket3',
+]
+
+def _read_addInt_safe(body, off):
+    """Like read_varint but returns None on bad encoding (instead of raising)."""
+    try: return read_varint(body, off)
+    except Exception: return None
+
+def _parse_item_ref(body, off):
+    """Parse a single PSerializable<Item> ref starting at `off`.
+
+    Returns a dict describing the slot, advancing past the consumed bytes
+    via the returned `next_off`. Three shapes:
+      null            → {'kind':'null', 'next_off': off+1}
+      existing-ref    → {'kind':'existing', 'uid':N, 'next_off': p}
+      new ref         → {'kind':'new', 'uid':N, 'subclass':<name>,
+                          'item_kind':<string>, 'level':<int|None>,
+                          'quality':<int|None>, 'level_off':<int|None>,
+                          'quality_off':<int|None>, 'next_off': p}
+
+    On parse failure inside a new ref's body, returns None — the caller
+    treats that as "stop iterating slots for this companion".
     """
-    start = comp['paUps_lp1_off']
-    end = comp['paUps_end_off']
-    new_blob = encode_varint(len(new_list) + 1) + b''.join(encode_string(s) for s in new_list)
-    body[start:end] = new_blob
-    delta = len(new_blob) - (end - start)
-    comp['paUps'] = list(new_list)
-    comp['paUps_end_off'] = start + len(new_blob)
-    return delta
+    if off >= len(body): return None
+    # Null slot
+    if body[off] == 0x00:
+        return {'kind': 'null', 'next_off': off + 1}
+    # Read uid
+    r = _read_addInt_safe(body, off)
+    if r is None: return None
+    uid, p = r
+    # Peek next 2 bytes — match an Item subclass CLID?
+    if p + 2 > len(body): return None
+    clid_be = bytes(body[p:p+2])
+    if clid_be not in ITEM_CLIDS_BE:
+        # Existing ref (no CLID, no body)
+        return {'kind': 'existing', 'uid': uid, 'next_off': p}
+    subclass = ITEM_CLIDS_BE[clid_be]
+    p += 2
+    # persist byte (1B). Items always have persist=1 (None) in observed
+    # saves; we accept 0..6 to be safe and don't follow Mode/Owner refs.
+    if p >= len(body): return None
+    persist = body[p]; p += 1
+    if persist > 6: return None
+    if persist in (5, 6):
+        # Owner/Mode follow-up ref — single uid byte (existing)
+        if p >= len(body): return None
+        if body[p] >= 0x80:
+            if p + 5 > len(body): return None
+            p += 5
+        else:
+            p += 1
+    # kind: PString
+    try: item_kind, p = read_string(body, p)
+    except Exception: return None
+    if item_kind is None or len(item_kind) > 40: return None
+    if not all(0x20 <= ord(c) < 0x7f for c in item_kind): return None
+    # flags: PFlags(enum) → addInt(bits+1) — but we don't need the value
+    r = _read_addInt_safe(body, p)
+    if r is None: return None
+    _, p = r
+    # Subclass-specific fields. We only need to advance the offset
+    # correctly; level/quality offsets are captured as we go.
+    info = {'kind': 'new', 'uid': uid, 'subclass': subclass,
+            'item_kind': item_kind, 'level': None, 'quality': None,
+            'level_off': None, 'quality_off': None}
+    for fname, ftype in _ITEM_BODY_LAYOUT.get(subclass, []):
+        if ftype == 'addInt':
+            field_off = p
+            r = _read_addInt_safe(body, p)
+            if r is None: return None
+            val, p = r
+            if fname == 'level':
+                info['level'] = val; info['level_off'] = field_off
+            elif fname == 'quality':
+                info['quality'] = val; info['quality_off'] = field_off
+        elif ftype == 'addString':
+            try: _, p = read_string(body, p)
+            except Exception: return None
+        elif ftype == 'addArrayString':
+            r = _read_addInt_safe(body, p)
+            if r is None: return None
+            arr_p1, p = r
+            for _ in range(max(0, arr_p1 - 1)):
+                try: _, p = read_string(body, p)
+                except Exception: return None
+        elif ftype == 'addArrayItem':
+            r = _read_addInt_safe(body, p)
+            if r is None: return None
+            arr_p1, p = r
+            for _ in range(max(0, arr_p1 - 1)):
+                sub = _parse_item_ref(body, p)
+                if sub is None: return None
+                p = sub['next_off']
+        elif ftype == 'addArrayPObj_oils':
+            # array of {duration:Enum, id:String}: enum is 1 byte, id
+            # is addString. Only the id is bit-controlled, so bits=1
+            # means present.
+            r = _read_addInt_safe(body, p)
+            if r is None: return None
+            arr_p1, p = r
+            for _ in range(max(0, arr_p1 - 1)):
+                rr = _read_addInt_safe(body, p)
+                if rr is None: return None
+                bm_p1, p = rr; bm = bm_p1 - 1
+                if p >= len(body): return None
+                p += 1   # OilDuration enum (1B)
+                if bm & 1:
+                    try: _, p = read_string(body, p)
+                    except Exception: return None
+        elif ftype == 'addArrayPObj_barrels':
+            # array of {alcohol:String, isProd:Bool, qty:Int}
+            r = _read_addInt_safe(body, p)
+            if r is None: return None
+            arr_p1, p = r
+            for _ in range(max(0, arr_p1 - 1)):
+                rr = _read_addInt_safe(body, p)
+                if rr is None: return None
+                _, p = rr            # bits+1
+                try: _, p = read_string(body, p)         # alcohol (nullable)
+                except Exception: return None
+                if p >= len(body): return None
+                p += 1                                    # isProd (PBool)
+                r = _read_addInt_safe(body, p)            # qty (PInt)
+                if r is None: return None
+                _, p = r
+        elif ftype == 'ref':
+            # Nested Item ref (e.g. Tool.inventory is a Serializable<Inventory>).
+            # We don't fully walk Inventory here — assume null (0x00).
+            # If non-null, parsing will misalign and the caller bails.
+            if p >= len(body): return None
+            if body[p] == 0:
+                p += 1
+            else:
+                return None
+        else:
+            return None
+    info['next_off'] = p
+    return info
 
-def set_base_stat_count(body: bytearray, comp: dict, stat_key: str, target_count: int):
-    """Set the count of `BASE_STAT_KEYS[stat_key]` entries in pastAttributesUps to `target_count`.
+# st.UnitTrait wire-CLID = 65397 = 0xFF75 BE. Used by Unit.traits (array),
+# Unit.job (single ref), and Unit.crewJob (single ref). Body schema:
+#   persist (PEnum)  kind (PString)  level (PInt)  xp (PInt)
+#   hidden (PNull(PBool))  target (PSerializable<Unit>)
+UNIT_TRAIT_CLID_BE = b'\xff\x75'
 
-    Each entry contributes +1 to the displayed base stat for that attribute,
-    so this is equivalent to setting the cumulative attribute upgrade count.
-    Other entries (Movement, CritHitPercent, etc.) are preserved in order.
+def _parse_trait_ref(body, off):
+    """Parse a single UnitTrait ref. Same envelope as _parse_item_ref:
+    null / existing-ref / new-with-body.
+
+    For 'new' refs we capture `kind`, `level`, `xp` (and their offsets so
+    they can be patched in place) and the `target` ref (assumed to be
+    an existing Unit ref — its body isn't followed).
     """
-    label = BASE_STAT_KEYS[stat_key]
-    cur_list = list(comp['paUps'])
-    cur_count = sum(1 for s in cur_list if s == label)
-    others = [s for s in cur_list if s != label]
-    new_list = others + [label] * target_count
-    delta = rewrite_pastAttributesUps(body, comp, new_list)
-    print(f"  {comp['name']:>10}.{stat_key:<7}: {label} ×{cur_count} → ×{target_count}  "
-          f"(paUps now {new_list})")
-    return delta
+    if off >= len(body): return None
+    if body[off] == 0x00:
+        return {'kind': 'null', 'next_off': off + 1}
+    r = _read_addInt_safe(body, off)
+    if r is None: return None
+    uid, p = r
+    if p + 2 > len(body): return None
+    if bytes(body[p:p+2]) != UNIT_TRAIT_CLID_BE:
+        return {'kind': 'existing', 'uid': uid, 'next_off': p}
+    p += 2
+    if p >= len(body): return None
+    persist = body[p]; p += 1
+    if persist > 6: return None
+    if persist in (5, 6):
+        if p >= len(body): return None
+        if body[p] >= 0x80:
+            if p + 5 > len(body): return None
+            p += 5
+        else:
+            p += 1
+    try: trait_kind, p = read_string(body, p)
+    except Exception: return None
+    if trait_kind is None or len(trait_kind) > 40: return None
+    if not all(0x20 <= ord(c) < 0x7f for c in trait_kind): return None
+    level_off = p
+    r = _read_addInt_safe(body, p)
+    if r is None: return None
+    level, p = r
+    if not (-1 <= level <= 100): return None
+    xp_off = p
+    r = _read_addInt_safe(body, p)
+    if r is None: return None
+    xp, p = r
+    if not (0 <= xp <= 10_000_000): return None
+    # hidden: PNull(PBool) — 1 byte (0 = null, 1 = present) [+ 1 byte if present]
+    if p >= len(body): return None
+    h = body[p]; p += 1
+    if h not in (0, 1): return None
+    if h == 1:
+        if p >= len(body): return None
+        if body[p] not in (0, 1): return None
+        p += 1
+    # target: PSerializable<st.Unit> — assume existing ref (just a uid)
+    if p >= len(body): return None
+    if body[p] == 0x00:
+        p += 1                              # null target
+    else:
+        r = _read_addInt_safe(body, p)
+        if r is None: return None
+        tgt_uid, p2 = r
+        # If the next 2 bytes are Unit's CLID, it's a NEW Unit ref — we
+        # don't follow that. Otherwise, it's an existing ref (just uid).
+        if p2 + 2 <= len(body) and bytes(body[p2:p2+2]) == b'\x91\x6a':
+            return None     # too complex to follow inline
+        p = p2
+    return {'kind': 'new', 'uid': uid, 'trait_kind': trait_kind,
+            'level': level, 'level_off': level_off,
+            'xp': xp, 'xp_off': xp_off, 'next_off': p}
+
+def find_max_observed_uid(body):
+    """Scan body for occurrences of every CLID we know about and return
+    the largest preceding uid we see. Used to pick a safe uid when
+    appending a new ref (we just go max+1).
+
+    A handful of false positives is fine — the CLID byte patterns
+    occasionally appear inside random data, and the "uid" we extract
+    there is just whatever byte was before. As long as we pick STRICTLY
+    GREATER than every legitimate uid, the result is collision-free.
+    """
+    known_clids = list(ITEM_CLIDS_BE) + [
+        UNIT_TRAIT_CLID_BE,
+        b'\x91\x6a',           # st.Unit
+        b'\x35\xfd',           # ent.Player
+        b'\x7f\x80',           # st.player.Wanted
+        b'\x35\xa3',           # st.player.Progress
+    ]
+    pat = b'(' + b'|'.join(re.escape(c) for c in known_clids) + b')'
+    max_uid = 0
+    for m in re.finditer(pat, body):
+        o = m.start()
+        if o < 1: continue
+        # 5-byte addInt has shape `0x80 <4B LE i32>` ending at o-1. Test
+        # for the 0x80 marker FIRST so we don't mis-interpret the trailing
+        # i32 byte as a 1-byte uid.
+        if o >= 5 and body[o - 5] == 0x80:
+            uid = struct.unpack_from('<i', body, o - 4)[0]
+        elif body[o - 1] < 0x80:
+            uid = body[o - 1]
+        else:
+            continue
+        if uid > max_uid: max_uid = uid
+    return max_uid
+
+def encode_trait_ref(uid, kind):
+    """Build the byte sequence for a freshly-added UnitTrait ref.
+
+    Layout (per addKnownRef + UnitTrait.doSerialize):
+      addInt(uid)            1B (uid < 128) or 5B
+      addCLID(0xFF75)        2B
+      addByte(1)             persist = None     1B
+      addString(kind)        addInt(len+1) + UTF-8
+      addInt(0)              level = 0          1B
+      addInt(0)              xp = 0             1B
+      addByte(0)             hidden PNull = null 1B
+      addByte(0)             target = null ref   1B
+    """
+    out = encode_varint(uid)
+    out += UNIT_TRAIT_CLID_BE
+    out += b'\x01'                              # persist = None (StatePersist tag 1)
+    out += encode_string(kind)
+    out += b'\x00\x00'                          # level=0, xp=0
+    out += b'\x00\x00'                          # hidden=null, target=null
+    return out
+
+def find_companion_equipment(body, comp):
+    """Parse the 9 equipment slots starting at `comp['rank_off'] + 1`.
+
+    Returns a list of 9 slot dicts (or None for slots that didn't parse)
+    aligned with `EQUIPMENT_SLOT_NAMES`. The whole list is None if the
+    very first slot fails to parse (likely heuristic mismatch).
+    """
+    p = comp['rank_off'] + 1
+    slots = []
+    for sname in EQUIPMENT_SLOT_NAMES:
+        info = _parse_item_ref(body, p)
+        if info is None:
+            slots.append(None)
+            return slots if slots else None
+        info['slot'] = sname
+        slots.append(info)
+        p = info['next_off']
+    return slots
+
+def find_companion_post_equipment(body, comp, slots):
+    """Walk past the 9 equipment slots and parse the following Unit fields:
+       baseSalary (PInt)  dueSalary (PInt)
+       traits (PArray<UnitTrait>)  job (PSerializable<UnitTrait>)
+       jobsLevel (PMap<String, PInt>)  crewJob (PSerializable<UnitTrait>)
+
+    Returns a dict on success. None if any field fails to parse
+    (whole-or-nothing — we don't want to expose partial data that
+    might be misaligned).
+    """
+    if not slots or slots[-1] is None: return None
+    p = slots[-1]['next_off']
+    # baseSalary / dueSalary
+    baseSalary_off = p
+    r = _read_addInt_safe(body, p)
+    if r is None: return None
+    baseSalary, p = r
+    if not (0 <= baseSalary <= 100_000): return None
+    dueSalary_off = p
+    r = _read_addInt_safe(body, p)
+    if r is None: return None
+    dueSalary, p = r
+    if not (0 <= dueSalary <= 100_000): return None
+    # traits array
+    traits_lp1_off = p
+    r = _read_addInt_safe(body, p)
+    if r is None: return None
+    traits_p1, p = r
+    if not (0 <= traits_p1 <= 30): return None
+    traits = []
+    for _ in range(max(0, traits_p1 - 1)):
+        t = _parse_trait_ref(body, p)
+        if t is None: return None
+        traits.append(t)
+        p = t['next_off']
+    traits_end_off = p
+    # job (single UnitTrait ref)
+    job = _parse_trait_ref(body, p)
+    if job is None: return None
+    p = job['next_off']
+    # jobsLevel: PMap<String, PInt>. addInt(len+1) + per-entry (addString, addInt).
+    jobsLevel_lp1_off = p
+    r = _read_addInt_safe(body, p)
+    if r is None: return None
+    jl_p1, p = r
+    if not (0 <= jl_p1 <= 50): return None
+    jobsLevel = []
+    for _ in range(max(0, jl_p1 - 1)):
+        try: kname, p = read_string(body, p)
+        except Exception: return None
+        if kname is None or len(kname) > 40: return None
+        if not all(0x20 <= ord(c) < 0x7f for c in kname): return None
+        val_off = p
+        r = _read_addInt_safe(body, p)
+        if r is None: return None
+        kval, p = r
+        if not (0 <= kval <= 100): return None
+        jobsLevel.append({'job': kname, 'level': kval, 'level_off': val_off})
+    jobsLevel_end_off = p
+    # crewJob
+    crewJob = _parse_trait_ref(body, p)
+    if crewJob is None: return None
+    p = crewJob['next_off']
+    return {
+        'baseSalary': baseSalary, 'baseSalary_off': baseSalary_off,
+        'dueSalary': dueSalary, 'dueSalary_off': dueSalary_off,
+        'traits': traits, 'traits_lp1_off': traits_lp1_off,
+        'traits_end_off': traits_end_off,
+        'job': job, 'jobsLevel': jobsLevel,
+        'jobsLevel_lp1_off': jobsLevel_lp1_off,
+        'jobsLevel_end_off': jobsLevel_end_off,
+        'crewJob': crewJob,
+        'end_off': p,
+    }
+
+def patch_equipment_int(body, slot, field, new_val):
+    """In-place edit of a slot's `level` or `quality`. Refuses if the new
+    value would change varint width."""
+    off = slot[f'{field}_off']
+    if off is None:
+        sys.exit(f"equipment slot {slot.get('slot')!r}: field {field!r} not "
+                 f"available for this subclass ({slot.get('subclass')!r})")
+    cur = slot[field]
+    cur_w = varint_width(cur)
+    new_w = varint_width(new_val)
+    if cur_w != new_w:
+        sys.exit(
+            f"refusing to patch equipment.{slot['slot']}.{field}: {cur}→{new_val} "
+            f"would change varint width ({cur_w}B→{new_w}B), shifting subsequent "
+            f"bytes.")
+    body[off:off+cur_w] = encode_varint(new_val)
+    slot[field] = new_val
+    print(f"    {slot['slot']:>15}.{field:<7}: {cur:>4}  →  {new_val:<4}  "
+          f"({slot['item_kind']!r})")
+
+
+# --- Suspicion (st.player.Wanted) ---
+# The Wanted system is a single instance per save, found by its on-wire
+# CLID 0x7F80 (= compute_clid("st.player.Wanted") — see walker/HXBIT_NOTES.md
+# for the hash algorithm). The full body layout (from `st.player.Wanted.hx
+# ::doSerialize`, decompiled with hlbc) is:
+#
+#   addByte(persist)                — 1B, st.StatePersist enum tag 0..6
+#     if persist == 5 (Mode):  followed by addAnyRef(StateMode)
+#     if persist == 6 (Owner): followed by addKnownRef(State)  ← typical
+#   addFloat(delay)                  — 4B f32
+#   addArray<{count:i32, fine:i32, reason:String, time:f32}>(reasons)
+#                                    — addInt(len+1); per entry:
+#                                      addInt(bits+1) (nullable bits: reason only),
+#                                      addInt(count), addInt(fine),
+#                                      [addString(reason) if bit 0], addFloat(time)
+#   addArray<String>(recentlySeenPlaces)
+#                                    — addInt(len+1) + per addString
+#   addFloat(current)                — 4B f32  ← EDITABLE: the suspicion meter
+#   addBool(active)                  — 1B
+#   addBool(maxReached)              — 1B
+#   addFloat(currentHeretic)         — 4B f32  ← EDITABLE
+#   addFloat(usedStolenItems)        — 4B f32  ← EDITABLE
+#
+# We validate a candidate by parsing the full body and requiring the two
+# bool fields to be 0/1 and the three trailing floats to be finite. With
+# the 2-byte CLID anchor and bool-byte filters, this is effectively
+# unique in every save we've tested.
+WANTED_CLID_BE = b'\x7f\x80'
+
+def _try_parse_wanted(body, clid_off):
+    """Try to parse a Wanted body starting at `clid_off` (the 0x7F80 byte).
+    Returns dict or None.
+
+    All offsets in the returned dict point at the start of the named
+    field's bytes so a patcher can write in-place without shifting.
+    """
+    p = clid_off + 2
+    if p >= len(body): return None
+    persist = body[p]
+    if persist > 6: return None
+    p += 1
+    # persist=5 (Mode) → addAnyRef(StateMode); =6 (Owner) → addKnownRef(State).
+    # Both refs always start with addInt(__uid). If the ref is "existing"
+    # (its UID is already in the serializer's `refs` map, which is the
+    # common case here — the State is referenced earlier in GameState
+    # body) then NOTHING else is written. We can't tell without walking,
+    # but for persist=6 specifically the Owner state is almost always
+    # an existing ref, so we tentatively consume a single uid byte.
+    if persist in (5, 6):
+        if p >= len(body): return None
+        uid = body[p]
+        if uid >= 0x80:
+            # Multi-byte uid (rare for State refs but possible). 5 bytes.
+            if p + 5 > len(body): return None
+            p += 5
+        else:
+            p += 1
+    elif persist == 0:
+        return None     # null persist for Wanted itself is implausible
+    # delay (4B f32)
+    if p + 4 > len(body): return None
+    delay = struct.unpack_from('<f', body, p)[0]
+    p += 4
+    # reasons array
+    try: reasons_p1, p = read_varint(body, p)
+    except Exception: return None
+    if not (0 <= reasons_p1 <= 50): return None
+    reasons = []
+    for _ in range(max(0, reasons_p1 - 1)):
+        try:
+            bm_p1, p = read_varint(body, p)
+            bm = bm_p1 - 1
+            if bm not in (0, 1): return None
+            count, p = read_varint(body, p)
+            fine, p = read_varint(body, p)
+            reason = None
+            if bm & 1:
+                reason, p = read_string(body, p)
+                if reason is not None and len(reason) > 40: return None
+            if p + 4 > len(body): return None
+            t = struct.unpack_from('<f', body, p)[0]; p += 4
+        except Exception: return None
+        reasons.append({'count': count, 'fine': fine, 'reason': reason, 'time': t})
+    # recentlySeenPlaces
+    try: places_p1, p = read_varint(body, p)
+    except Exception: return None
+    if not (0 <= places_p1 <= 100): return None
+    places = []
+    for _ in range(max(0, places_p1 - 1)):
+        try: s, p = read_string(body, p)
+        except Exception: return None
+        if s is None or len(s) > 40: return None
+        if not all(0x20 <= ord(c) < 0x7f for c in s): return None
+        places.append(s)
+    # current (4B f32), active (1B), maxReached (1B),
+    # currentHeretic (4B f32), usedStolenItems (4B f32)
+    if p + 14 > len(body): return None
+    current_off = p
+    current = struct.unpack_from('<f', body, p)[0]; p += 4
+    if not _f32_sane(current): return None
+    active_off = p
+    active = body[p]; p += 1
+    if active not in (0, 1): return None
+    maxR_off = p
+    maxR = body[p]; p += 1
+    if maxR not in (0, 1): return None
+    heretic_off = p
+    heretic = struct.unpack_from('<f', body, p)[0]; p += 4
+    if not _f32_sane(heretic): return None
+    stolen_off = p
+    stolen = struct.unpack_from('<f', body, p)[0]; p += 4
+    if not _f32_sane(stolen): return None
+    return {
+        'clid_off': clid_off, 'body_end_off': p,
+        'persist': persist, 'delay': delay,
+        'reasons': reasons, 'recentlySeenPlaces': places,
+        'current_off': current_off, 'current': current,
+        'active_off': active_off, 'active': bool(active),
+        'maxReached_off': maxR_off, 'maxReached': bool(maxR),
+        'currentHeretic_off': heretic_off, 'currentHeretic': heretic,
+        'usedStolenItems_off': stolen_off, 'usedStolenItems': stolen,
+    }
+
+def _f32_sane(v):
+    """Reject NaN/Inf/absurdly-large floats — anything beyond ±1e9 is
+    almost certainly not a real game float at this position."""
+    import math
+    return math.isfinite(v) and abs(v) < 1e9
+
+def find_wanted(body):
+    """Locate the single Wanted instance in `body`. Returns dict or None.
+
+    Searches every 2-byte occurrence of the Wanted CLID and accepts the
+    first one whose body parses cleanly under `_try_parse_wanted`.
+    """
+    for m in re.finditer(re.escape(WANTED_CLID_BE), body):
+        info = _try_parse_wanted(body, m.start())
+        if info is not None:
+            return info
+    return None
+
+# CLI flag → (info dict key for the offset, info dict key for the current
+# value, human label). In-place f32 write — no byte shift.
+_WANTED_FLOAT_FIELDS = {
+    'suspicion': ('current_off', 'current', 'current'),
+}
+
+def patch_wanted_float(body, info, cli_name, new_val):
+    off_key, val_key, label = _WANTED_FLOAT_FIELDS[cli_name]
+    off = info[off_key]
+    cur = info[val_key]
+    struct.pack_into('<f', body, off, float(new_val))
+    info[val_key] = float(new_val)
+    print(f"  Wanted.{label:<16}: {cur:>12g}  →  {new_val:<12g}")
+    return True
+
+
+# --- Paths (st.player.Progress.pathInfo) ---
+# st.player.Progress is a single global object; its `pathInfo` field is a
+# PArray<{completed:Bool, level:Int, path:String, xp:Int}> tracking per-
+# class path progression (Warrior path, Ranger path, etc.). To get to it
+# we anchor on Progress's wire-CLID 0x35A3 and walk past 10 prior fields
+# (all arrays/maps of strings/ints — same shape across saves):
+#
+#   persist (1B)                            uniqueItemsConsumed (PArray<String>)
+#   unlockedTools (PArray<String>)          unlockedJobs (PArray<String>)
+#   maxLevelJobs (PMap<String,Int>)         recipeStatus (PMap<String,Enum>)
+#   recipeCraftedStatus (PMap<String,Bool>) learntBonuses (PArray<String>)
+#   learntMeta (PArray<String>)             unlockedClasses (PArray<String>)
+#   -> pathInfo
+PROGRESS_CLID_BE = b'\x35\xa3'
+
+def _skip_array_string(body, p):
+    r = _read_addInt_safe(body, p)
+    if r is None: return None
+    n_p1, p = r
+    if not (0 <= n_p1 <= 5000): return None
+    for _ in range(max(0, n_p1 - 1)):
+        try: s, p = read_string(body, p)
+        except Exception: return None
+        if s is None or len(s) > 80: return None
+    return p
+
+def _skip_map_string_int(body, p):
+    r = _read_addInt_safe(body, p)
+    if r is None: return None
+    n_p1, p = r
+    if not (0 <= n_p1 <= 5000): return None
+    for _ in range(max(0, n_p1 - 1)):
+        try: k, p = read_string(body, p)
+        except Exception: return None
+        if k is None or len(k) > 80: return None
+        r = _read_addInt_safe(body, p)
+        if r is None: return None
+        _, p = r
+    return p
+
+def _skip_map_string_byte_enum(body, p):
+    r = _read_addInt_safe(body, p)
+    if r is None: return None
+    n_p1, p = r
+    if not (0 <= n_p1 <= 5000): return None
+    for _ in range(max(0, n_p1 - 1)):
+        try: k, p = read_string(body, p)
+        except Exception: return None
+        if k is None or len(k) > 80: return None
+        if p >= len(body): return None
+        p += 1   # enum byte
+    return p
+
+def _skip_map_string_bool(body, p):
+    r = _read_addInt_safe(body, p)
+    if r is None: return None
+    n_p1, p = r
+    if not (0 <= n_p1 <= 5000): return None
+    for _ in range(max(0, n_p1 - 1)):
+        try: k, p = read_string(body, p)
+        except Exception: return None
+        if k is None or len(k) > 80: return None
+        if p >= len(body): return None
+        p += 1   # bool byte
+    return p
+
+def _try_parse_progress(body, clid_off):
+    """Try to parse a Progress body starting at the 0x35A3 byte. Returns
+    a dict (with `pathInfo` list + offsets for editing) or None.
+    """
+    p = clid_off + 2
+    if p >= len(body): return None
+    persist = body[p]
+    if persist > 6: return None
+    p += 1
+    if persist in (5, 6):
+        if p >= len(body): return None
+        if body[p] >= 0x80:
+            if p + 5 > len(body): return None
+            p += 5
+        else:
+            p += 1
+    # Skip the 9 fields between persist and pathInfo. Any failure here
+    # means this candidate isn't Progress.
+    for skipfn in (_skip_array_string, _skip_array_string, _skip_array_string,
+                   _skip_map_string_int, _skip_map_string_byte_enum,
+                   _skip_map_string_bool,
+                   _skip_array_string, _skip_array_string, _skip_array_string):
+        p = skipfn(body, p)
+        if p is None: return None
+    # pathInfo: addInt(n+1); per entry: addInt(bits+1) + addBool(completed)
+    # + addInt(level) + [addString(path) if bit 0] + addInt(xp). `path` is
+    # the only nullable in the {Bool, Int, String, Int} layout, so bits is
+    # either 0 (path absent) or 1 (present).
+    pi_lp1_off = p
+    r = _read_addInt_safe(body, p)
+    if r is None: return None
+    pi_p1, p = r
+    if not (0 <= pi_p1 <= 100): return None
+    paths = []
+    for _ in range(max(0, pi_p1 - 1)):
+        r = _read_addInt_safe(body, p)
+        if r is None: return None
+        bm_p1, p = r
+        bm = bm_p1 - 1
+        if bm not in (0, 1): return None
+        if p >= len(body): return None
+        completed = body[p]
+        if completed not in (0, 1): return None
+        p += 1
+        level_off = p
+        r = _read_addInt_safe(body, p)
+        if r is None: return None
+        level, p = r
+        if not (0 <= level <= 100): return None
+        path = None
+        if bm & 1:
+            try: path, p = read_string(body, p)
+            except Exception: return None
+            if path is None or len(path) > 60: return None
+            if not all(0x20 <= ord(c) < 0x7f for c in path): return None
+        xp_off = p
+        r = _read_addInt_safe(body, p)
+        if r is None: return None
+        xp, p = r
+        if not (0 <= xp <= 10_000_000): return None
+        paths.append({'path': path, 'completed': bool(completed),
+                      'level': level, 'level_off': level_off,
+                      'xp': xp, 'xp_off': xp_off})
+    return {
+        'clid_off': clid_off, 'pi_lp1_off': pi_lp1_off,
+        'pathInfo': paths, 'pathInfo_end_off': p,
+    }
+
+def find_progress(body):
+    """Locate Progress + pathInfo. Returns dict or None."""
+    for m in re.finditer(re.escape(PROGRESS_CLID_BE), body):
+        info = _try_parse_progress(body, m.start())
+        if info is not None:
+            return info
+    return None
+
+def patch_path_int(body, prog, path_name, field, new_val):
+    """In-place edit of pathInfo[<path>].level or .xp. Refuses if varint
+    width would change."""
+    entry = next((p for p in prog['pathInfo'] if p['path'] == path_name), None)
+    if entry is None:
+        avail = ', '.join(p['path'] for p in prog['pathInfo'] if p['path'])
+        sys.exit(f"--path {path_name!r}: not found. Available: {avail}")
+    off = entry[f'{field}_off']
+    cur = entry[field]
+    cur_w = varint_width(cur)
+    new_w = varint_width(new_val)
+    if cur_w != new_w:
+        sys.exit(f"--path {path_name!r}.{field}: {cur}→{new_val} would change "
+                 f"varint width ({cur_w}B→{new_w}B); refusing.")
+    body[off:off+cur_w] = encode_varint(new_val)
+    entry[field] = new_val
+    print(f"  path[{path_name}].{field}: {cur} → {new_val}")
+
 
 # --- CLI ---
 def resource_int(s: str) -> int:
@@ -950,6 +1822,19 @@ def small_int(s: str) -> int:
         raise argparse.ArgumentTypeError(f"value {v} must be >= 0")
     return v
 
+def _rank_arg(s: str) -> int:
+    """Accept either the rank name ('None'/'Lieutenant'/'Captain', case-insensitive)
+    or its raw byte value 0..3 (where 0 = null)."""
+    if s.isdigit() or (s.startswith('-') and s[1:].isdigit()):
+        v = int(s)
+        if not (0 <= v <= 3):
+            raise argparse.ArgumentTypeError(f"--rank: value must be 0..3 (got {v})")
+        return v
+    key = s.lower()
+    if key in UNIT_RANK_VALUES: return UNIT_RANK_VALUES[key]
+    raise argparse.ArgumentTypeError(
+        f"--rank: unknown rank {s!r}. Use None | Lieutenant | Captain (or 0..3).")
+
 def _add_companion_flags(p):
     """Attach the companion-target + per-stat flags to a parser. Used both by
     the per-group sub-parser and by the global parser's --help so the flags
@@ -964,6 +1849,45 @@ def _add_companion_flags(p):
     p.add_argument('--level',         type=small_int, metavar='N')
     p.add_argument('--used-aptitude', type=small_int, metavar='N')
     p.add_argument('--used-upgrades', type=small_int, metavar='N')
+    p.add_argument('--rank', metavar='NAME_OR_INDEX', type=_rank_arg,
+                   help='set companion rank: None | Lieutenant | Captain (or 0..3, '
+                        'where 0 = null). 1 byte in-place patch.')
+    p.add_argument('--class', dest='class_', metavar='NAME',
+                   choices=_STARTER_CLASS_IDS,
+                   help='set the companion\'s class. Accepts any player-recruitable '
+                        'class id: ' + ', '.join(
+                            f'{g}: ' + '/'.join(v) for g, v in STARTER_CLASSES.items()
+                        ) + '. Byte-shifts when the string length differs; '
+                        'subsequent edits re-locate the companion automatically.')
+    p.add_argument('--reset-build', dest='reset_build', action='store_true',
+                   help='wipe upgrades + learntSkills and zero usedAptitude/usedUpgrades, '
+                        'so the companion can re-spec from scratch. Combine with --class '
+                        'for a real class change. Per-companion --str/--dex/etc. given '
+                        'in the SAME group are applied AFTER the reset.')
+    p.add_argument('--gear-level', dest='gear_level', type=small_int, metavar='N',
+                   help='set the level field of every equipped item that has one '
+                        '(weapon/armor/helmet/etc.) to N. In-place 1-byte write — '
+                        'must keep the same varint width (so N<128 if current is).')
+    p.add_argument('--gear-quality', dest='gear_quality', type=small_int, metavar='N',
+                   help='set the quality field of every equipped item that has one '
+                        '(0=common .. 4=legendary). Same constraints as --gear-level.')
+    p.add_argument('--profession', dest='profession', action='append', nargs=2,
+                   metavar=('NAME', 'LEVEL'),
+                   help='set profession NAME (Tinkerer, Alchemist, Blacksmith, Cook, '
+                        'Miner, Woodcutter, Thief, ...) to LEVEL. Updates BOTH the '
+                        'matching UnitTrait\'s `level` AND the `jobsLevel[NAME]` map '
+                        'entry, if either is present — they\'re shadow copies of the '
+                        'same value in observed saves. Errors if NAME exists in '
+                        'neither. In-place varint write — width must stay the same.')
+    p.add_argument('--trait', dest='trait_add', action='append', metavar='NAME',
+                   help='ADD a personality trait NAME (Brave, Worker, Smart, ...) '
+                        'to this companion. New UnitTrait ref is appended to the '
+                        'traits array with level=0/xp=0. Refuses if the trait is '
+                        'already present. Repeat for multiple traits.')
+    p.add_argument('--no-trait', dest='trait_remove', action='append', metavar='NAME',
+                   help='REMOVE trait NAME from this companion. Deletes the ref '
+                        'and decrements the array length prefix. Refuses if the '
+                        'trait isn\'t present. Repeat for multiple traits.')
     # Base-stat flags now write to `st.Unit.upgrades` (the source-of-truth
     # that UnitStats.load() folds into displayed stats via addBonus). Each
     # flag SETS the cumulative bonus for that attribute to exactly N — the
@@ -989,13 +1913,21 @@ _COMPANION_STAT_DESTS = ['base_str', 'base_dex', 'base_con', 'base_wil',
                          'base_mov', 'base_crit']
 
 _GLOBAL_FLAGS_NO_VALUE   = set()
-_GLOBAL_FLAGS_WITH_VALUE = {'--output', '-o'} | {f'--{flag}' for _, flag in RESOURCES}
-_GLOBAL_FLAGS_WITH_2_VALUES = {'--item'}
+_GLOBAL_FLAGS_WITH_VALUE = (
+    {'--output', '-o'}
+    | {f'--{flag}' for _, flag in RESOURCES}
+    | {'--suspicion'}
+)
+_GLOBAL_FLAGS_WITH_2_VALUES = {'--item', '--path-xp', '--path-level'}
 _COMPANION_FLAGS_WITH_VALUE = {
     '--companion', '--xp', '--aptitude', '--level',
-    '--used-aptitude', '--used-upgrades',
+    '--used-aptitude', '--used-upgrades', '--rank', '--class',
     '--str', '--dex', '--con', '--wil', '--mov', '--crit',
+    '--gear-level', '--gear-quality',
+    '--trait', '--no-trait',                    # single-arg add/remove
 }
+_COMPANION_FLAGS_NO_VALUE = {'--reset-build'}
+_COMPANION_FLAGS_WITH_2_VALUES = {'--profession'}
 
 def _split_companion_groups(argv):
     """Pre-extract global flags from anywhere in argv, then split the
@@ -1032,10 +1964,17 @@ def _split_companion_groups(argv):
             if i + 1 < n: global_argv.append(argv[i+1])
             if i + 2 < n: global_argv.append(argv[i+2])
             i += 3; continue
+        if a in _COMPANION_FLAGS_NO_VALUE:
+            rest.append(a); i += 1; continue
         if a in _COMPANION_FLAGS_WITH_VALUE:
             rest.append(a)
             if i + 1 < n: rest.append(argv[i+1])
             i += 2; continue
+        if a in _COMPANION_FLAGS_WITH_2_VALUES:
+            rest.append(a)
+            if i + 1 < n: rest.append(argv[i+1])
+            if i + 2 < n: rest.append(argv[i+2])
+            i += 3; continue
         # Positional (the input .dat) — treat as global. Only one expected.
         if not a.startswith('-'):
             global_argv.append(a); i += 1; continue
@@ -1079,7 +2018,21 @@ def _extract_companion_patches(group_args):
         'crit': group_args.base_crit,
     }
     stat_targets = {k: v for k, v in stat_targets.items() if v is not None}
-    return int_fields, stat_targets
+    rank = group_args.rank   # already parsed to 0..3 by _rank_arg, or None
+    class_name = group_args.class_
+    gear = {}
+    if group_args.gear_level is not None:   gear['level']   = group_args.gear_level
+    if group_args.gear_quality is not None: gear['quality'] = group_args.gear_quality
+    professions = []   # [(name, level_int), ...] — sets trait.level + jobsLevel[name]
+    for tn, lv in (group_args.profession or []):
+        try: lv_i = int(lv)
+        except ValueError: sys.exit(f"--profession {tn!r}: level must be int, got {lv!r}")
+        professions.append((tn, lv_i))
+    trait_add    = list(group_args.trait_add    or [])  # [name, ...]
+    trait_remove = list(group_args.trait_remove or [])
+    reset_build  = bool(group_args.reset_build)
+    return (int_fields, stat_targets, rank, class_name, gear, professions,
+            trait_add, trait_remove, reset_build)
 
 def main():
     # Global parser owns input file, --output, resources, --item.
@@ -1104,6 +2057,16 @@ def main():
                         'entries (e.g. RawMaterials in both carry-on and camp) '
                         'error and list the indexes — re-run with the index. '
                         'Cross-128 changes are refused.')
+    p.add_argument('--suspicion', type=float, metavar='F',
+                   help='set Wanted.current (suspicion meter, f32 in-place)')
+    p.add_argument('--path-xp', dest='path_xp', action='append', nargs=2,
+                   metavar=('PATH', 'N'),
+                   help='set Progress.pathInfo[PATH].xp to N (in-place varint). '
+                        'Repeat for multiple paths.')
+    p.add_argument('--path-level', dest='path_level', action='append', nargs=2,
+                   metavar=('PATH', 'N'),
+                   help='set Progress.pathInfo[PATH].level to N (in-place varint). '
+                        'Repeat for multiple paths.')
     _add_companion_flags(p)   # for --help only; consumed by the sub-parser at runtime
 
     # Split sys.argv into pre-companion globals + one chunk per --companion.
@@ -1126,15 +2089,24 @@ def main():
         ga = sub.parse_args(g)
         if not ga.companion:
             sys.exit("internal: companion group missing --companion target")
-        int_fields, stat_targets = _extract_companion_patches(ga)
-        if not int_fields and not stat_targets:
+        (int_fields, stat_targets, rank, class_name, gear, professions,
+         trait_add, trait_remove, reset_build) = _extract_companion_patches(ga)
+        if (not int_fields and not stat_targets and rank is None
+                and class_name is None and not gear and not professions
+                and not trait_add and not trait_remove and not reset_build):
             sys.exit(f"--companion {ga.companion!r}: no field patches given for this "
-                     f"group (use --xp/--aptitude/--level/--str/--dex/--con/--wil/"
-                     f"--mov/--crit/--used-aptitude/--used-upgrades)")
+                     f"group (use --xp/--aptitude/--level/--rank/--class/--str/"
+                     f"--dex/--con/--wil/--mov/--crit/--used-aptitude/"
+                     f"--used-upgrades/--gear-level/--gear-quality/--profession/"
+                     f"--trait/--no-trait/--reset-build)")
         parsed_groups.append({
             'identifier': ga.companion,
             'int_fields': int_fields,
             'stat_targets': stat_targets,
+            'rank': rank, 'class_name': class_name,
+            'gear': gear, 'professions': professions,
+            'trait_add': trait_add, 'trait_remove': trait_remove,
+            'reset_build': reset_build,
         })
 
     src = Path(args.input)
@@ -1165,7 +2137,8 @@ def main():
     comps = enumerate_companions(bytes(body_ba))
     print(f"\nCompanions ({len(comps)} found):")
     print(f"  {'#':>2}  {'name':<14} {'kind':<14} "
-          f"{'lvl':>3} {'ap':>3} {'used':>5} {'upg':>3} {'xp':>7}  upgrades-bonuses")
+          f"{'lvl':>3} {'ap':>3} {'used':>5} {'upg':>3} {'xp':>7} "
+          f"{'rank':<10}  upgrades-bonuses")
     for c in comps:
         ups = c.get('upgrades')
         if ups is None:
@@ -1176,11 +2149,75 @@ def main():
             upg_str = ', '.join(
                 f"{e['a']}{int(e['v']):+d}" + ('*' if not e['base'] else '')
                 for e in ups)
+        rank_lbl = UNIT_RANK_NAMES.get(c.get('rank', 0), f"?({c.get('rank')})")
         print(f"  {c['idx']:>2}  {c['name']:<14} {c['kind']:<14} "
               f"{c['level']:>3} {c['ap']:>3} {c['usedAp']:>5} {c['usedUpg']:>3} "
-              f"{c['xp']:>7}  {upg_str}")
+              f"{c['xp']:>7} {rank_lbl:<10}  {upg_str}")
+        # Equipment slots: render only non-null slots, with item kind
+        # and (if present) level/quality. Cache the parsed slots on the
+        # comp dict so patchers can find them again later.
+        slots = find_companion_equipment(bytes(body_ba), c)
+        c['equipment'] = slots
+        if slots:
+            shown = []
+            for s in slots:
+                if s is None: continue
+                if s['kind'] == 'null': continue
+                if s['kind'] == 'existing':
+                    shown.append(f"{s['slot']}=ref#{s['uid']}")
+                else:
+                    parts = [s['item_kind']]
+                    if s.get('level') is not None: parts.append(f"L{s['level']}")
+                    if s.get('quality') is not None: parts.append(f"Q{s['quality']}")
+                    shown.append(f"{s['slot']}={'/'.join(parts)}")
+            if shown:
+                print(f"        equipment: {', '.join(shown)}")
+        # Post-equipment block: salary + traits + job + jobsLevel + crewJob.
+        post = find_companion_post_equipment(bytes(body_ba), c, slots)
+        c['post_equipment'] = post
+        if post is not None:
+            def _trait_repr(t):
+                if t['kind'] == 'null': return 'none'
+                if t['kind'] == 'existing': return f"ref#{t['uid']}"
+                return f"{t['trait_kind']}(L{t['level']},xp{t['xp']})"
+            traits_s = ', '.join(_trait_repr(t) for t in post['traits']) or '—'
+            jobs_s = ', '.join(f"{j['job']}={j['level']}" for j in post['jobsLevel']) or '—'
+            print(f"        salary: base={post['baseSalary']} due={post['dueSalary']}  "
+                  f"job: {_trait_repr(post['job'])}  crewJob: {_trait_repr(post['crewJob'])}")
+            print(f"        traits: {traits_s}")
+            print(f"        jobsLevel: {jobs_s}")
     print("  (upgrades-bonuses: each `Attr+N` = +N to that base stat. "
           "Trailing `*` = base:false (item/effect modifier).)")
+
+    wanted_info = find_wanted(bytes(body_ba))
+    print(f"\nWanted (suspicion system):")
+    if wanted_info is None:
+        print("  not located")
+    else:
+        reasons_s = (', '.join(f"{r['reason']}×{r['count']} (fine {r['fine']})"
+                               for r in wanted_info['reasons'])
+                     if wanted_info['reasons'] else '—')
+        places_s = ', '.join(wanted_info['recentlySeenPlaces']) or '—'
+        print(f"  suspicion (current)   : {wanted_info['current']:g}")
+        print(f"  active                : {wanted_info['active']}")
+        print(f"  maxReached            : {wanted_info['maxReached']}")
+        print(f"  currentHeretic        : {wanted_info['currentHeretic']:g}")
+        print(f"  usedStolenItems       : {wanted_info['usedStolenItems']:g}")
+        print(f"  delay                 : {wanted_info['delay']:g}")
+        print(f"  reasons               : {reasons_s}")
+        print(f"  recentlySeenPlaces    : {places_s}")
+
+    prog_info = find_progress(bytes(body_ba))
+    print(f"\nPaths (Progress.pathInfo):")
+    if prog_info is None:
+        print("  not located")
+    else:
+        if not prog_info['pathInfo']:
+            print("  (empty)")
+        for pi in prog_info['pathInfo']:
+            tag = '✓' if pi['completed'] else ' '
+            print(f"  [{tag}] {pi['path'] or '<unnamed>':<25} "
+                  f"level={pi['level']:>3}  xp={pi['xp']:>7}")
 
     team_inv = find_team_inventory(bytes(body_ba))
     print(f"\nTeam inventory ({len(team_inv)} items"
@@ -1209,7 +2246,24 @@ def main():
                 sys.exit(f"--item {name!r}: qty {qty} must be >= 0")
             inv_patches.append((name, qty))
 
-    if not res_patches and not parsed_groups and not inv_patches:
+    # Gather Wanted patches (in-place f32 write, no byte shift).
+    wanted_patches = {}     # cli_name → new_value
+    if args.suspicion is not None:
+        wanted_patches['suspicion'] = args.suspicion
+
+    # Gather Path patches.
+    path_patches = []   # [(path_name, field, new_val), ...]
+    for path_name, val in (args.path_xp or []):
+        try: v = int(val)
+        except ValueError: sys.exit(f"--path-xp {path_name!r}: int, got {val!r}")
+        path_patches.append((path_name, 'xp', v))
+    for path_name, val in (args.path_level or []):
+        try: v = int(val)
+        except ValueError: sys.exit(f"--path-level {path_name!r}: int, got {val!r}")
+        path_patches.append((path_name, 'level', v))
+
+    if (not res_patches and not parsed_groups and not inv_patches
+            and not wanted_patches and not path_patches):
         return
 
     # Apply resource patches first (no byte shifts)
@@ -1218,16 +2272,59 @@ def main():
         for r, v in res_patches.items():
             patch_resource(body_ba, r, v)
 
+    # Apply Path patches (in-place varint writes — refuses width changes).
+    if path_patches:
+        pp_info = find_progress(bytes(body_ba))
+        if pp_info is None:
+            sys.exit("no Progress block located in this save; cannot apply "
+                     "--path-xp/--path-level")
+        print(f"\nApplying {len(path_patches)} path patch(es):")
+        for path_name, field, val in path_patches:
+            patch_path_int(body_ba, pp_info, path_name, field, val)
+
+    # Apply Wanted patches (in-place f32 writes).
+    if wanted_patches:
+        wp_info = find_wanted(bytes(body_ba))
+        if wp_info is None:
+            sys.exit("no Wanted block located in this save; cannot apply --suspicion")
+        print(f"\nApplying {len(wanted_patches)} Wanted patch(es):")
+        for key, val in wanted_patches.items():
+            patch_wanted_float(body_ba, wp_info, key, val)
+
     # Apply each companion group. We re-enumerate before each one so byte
     # shifts from a prior group's upgrades rewrite stay consistent.
-    resolved_targets = []   # for verification: [(companion_name, int_fields, stat_targets), ...]
+    resolved_targets = []   # [(companion_name, int_fields, stat_targets, rank), ...]
     for grp in parsed_groups:
         comps = enumerate_companions(bytes(body_ba))
         comp = resolve_companion(comps, grp['identifier'])
         print(f"\nPatching companion #{comp['idx']} {comp['name']!r} ({comp['kind']}):")
-        # Scalar int fields first (no byte shift).
+        # 0) Class rename FIRST — shifts every byte after `kind` for this
+        #    unit (and every byte after this unit in the body). Re-enumerate
+        #    so subsequent edits land on the fresh offsets.
+        if grp['class_name'] is not None and grp['class_name'] != comp['kind']:
+            rewrite_class(body_ba, comp, grp['class_name'])
+            comps = enumerate_companions(bytes(body_ba))
+            comp = resolve_companion(comps, grp['identifier'])
+        # Scalar int fields (no byte shift).
         for field, val in grp['int_fields'].items():
             patch_companion_int(body_ba, comp, field, val)
+        # Rank (single byte at paUps_end_off; no byte shift).
+        if grp['rank'] is not None:
+            patch_companion_rank(body_ba, comp, grp['rank'])
+        # Reset-build: wipe upgrades + learntSkills (byte-shift, sits before
+        # most other byte-shifting ops in the unit's body), refund spent
+        # aptitude, zero usedAp/usedUpg. Runs BEFORE --str/--dex (else lost)
+        # and BEFORE the trait/equip block (whose offsets shift along with
+        # the rewrite). If --class is ALSO given, additionally null every
+        # equipped item — they're probably invalid for the new class.
+        if grp['reset_build']:
+            reset_companion_build(body_ba, comp)
+            comps = enumerate_companions(bytes(body_ba))
+            comp = resolve_companion(comps, grp['identifier'])
+            if grp['class_name'] is not None:
+                clear_companion_equipment(body_ba, comp)
+                comps = enumerate_companions(bytes(body_ba))
+                comp = resolve_companion(comps, grp['identifier'])
         # Then upgrades-array edits (byte-shifting). Each set_upgrade_for_attr
         # call rewrites the full upgrades blob, so the comp dict's offsets
         # past upgrades_end_off become stale — we re-enumerate at the start
@@ -1239,7 +2336,152 @@ def main():
                          f"skillLevels). Stat patches refused to avoid corrupting save.")
             for stat_key, val in grp['stat_targets'].items():
                 set_upgrade_for_attr(body_ba, comp, BASE_STAT_KEYS[stat_key], val)
-        resolved_targets.append((comp['name'], grp['int_fields'], grp['stat_targets']))
+        # Helper: re-parse the companion's equipment + post-equipment
+        # blocks from the current (possibly shifted) body. Returns
+        # (comp_redux, slots, post) or raises if location fails.
+        def _relocate():
+            cs = enumerate_companions(bytes(body_ba))
+            cx = next((c for c in cs if c['name'] == comp['name']), None)
+            if cx is None:
+                sys.exit(f"--companion {comp['name']!r}: lost after byte-shift")
+            sl = find_companion_equipment(bytes(body_ba), cx)
+            po = find_companion_post_equipment(bytes(body_ba), cx, sl) if sl else None
+            return cx, sl, po
+
+        # 1) Byte-deleting ops first (--no-trait), so subsequent offsets stay valid.
+        if grp['trait_remove']:
+            print(f"  --no-trait:")
+            for tn in grp['trait_remove']:
+                _, _, post = _relocate()
+                if post is None:
+                    sys.exit(f"--no-trait {tn!r}: post-equipment block not located")
+                target = next((t for t in post['traits']
+                               if t.get('kind') == 'new' and t.get('trait_kind') == tn),
+                              None)
+                if target is None:
+                    have = ', '.join(t['trait_kind'] for t in post['traits']
+                                     if t.get('kind') == 'new')
+                    sys.exit(f"--no-trait {tn!r}: not present on {comp['name']!r}. "
+                             f"Available: {have or '(none)'}")
+                # Find this trait's start offset by replaying the array walk.
+                start = post['traits_lp1_off']
+                # Skip array length prefix.
+                _, p = read_varint(bytes(body_ba), start)
+                for t in post['traits']:
+                    if t is target: break
+                    p = t['next_off']
+                trait_start = p
+                trait_end = target['next_off']
+                trait_bytes = trait_end - trait_start
+                # Decrement array length prefix.
+                old_n_p1, _ = read_varint(bytes(body_ba), start)
+                new_n_p1 = old_n_p1 - 1
+                old_len_w = varint_width(old_n_p1)
+                new_len_w = varint_width(new_n_p1)
+                if old_len_w != new_len_w:
+                    sys.exit(f"--no-trait {tn!r}: array length varint would change "
+                             f"width ({old_len_w}B→{new_len_w}B); refusing.")
+                body_ba[start:start+old_len_w] = encode_varint(new_n_p1)
+                del body_ba[trait_start:trait_end]
+                print(f"    {tn:>20}: removed ({trait_bytes}B)")
+
+        # 2) Byte-inserting ops (--trait) next.
+        if grp['trait_add']:
+            print(f"  --trait:")
+            for tn in grp['trait_add']:
+                _, _, post = _relocate()
+                if post is None:
+                    sys.exit(f"--trait {tn!r}: post-equipment block not located")
+                existing = {t.get('trait_kind') for t in post['traits']
+                            if t.get('kind') == 'new'}
+                if tn in existing:
+                    sys.exit(f"--trait {tn!r}: already present on {comp['name']!r}")
+                start = post['traits_lp1_off']
+                old_n_p1, _ = read_varint(bytes(body_ba), start)
+                new_n_p1 = old_n_p1 + 1
+                old_len_w = varint_width(old_n_p1)
+                new_len_w = varint_width(new_n_p1)
+                if old_len_w != new_len_w:
+                    sys.exit(f"--trait {tn!r}: array length varint would change "
+                             f"width ({old_len_w}B→{new_len_w}B); refusing.")
+                # Allocate a fresh uid. Recompute max each iteration so
+                # multiple --trait calls don't collide.
+                new_uid = find_max_observed_uid(bytes(body_ba)) + 1
+                trait_blob = encode_trait_ref(new_uid, tn)
+                body_ba[start:start+old_len_w] = encode_varint(new_n_p1)
+                # Insert the new trait at the END of the traits array
+                # (just before traits_end_off). The length prefix was the
+                # same width, so traits_end_off didn't shift.
+                body_ba[post['traits_end_off']:post['traits_end_off']] = trait_blob
+                print(f"    {tn:>20}: added ({len(trait_blob)}B, uid={new_uid})")
+
+        # 3) Equipment + profession (in-place edits — no byte shift).
+        if grp['gear'] or grp['professions']:
+            _, slots, post = _relocate()
+            if grp['gear']:
+                if not slots:
+                    sys.exit(f"--companion {comp['name']!r}: equipment slots could "
+                             f"not be located; --gear-* refused")
+                print(f"  gear:")
+                for slot in slots:
+                    if slot is None or slot['kind'] != 'new': continue
+                    for field, val in grp['gear'].items():
+                        if slot.get(f'{field}_off') is not None:
+                            patch_equipment_int(body_ba, slot, field, val)
+            if grp['professions']:
+                if post is None:
+                    sys.exit(f"--companion {comp['name']!r}: traits/jobsLevel not "
+                             f"located; --profession refused")
+                trait_by_name = {t['trait_kind']: t for t in post['traits']
+                                 if t['kind'] == 'new'}
+                jl_by_name = {j['job']: j for j in post['jobsLevel']}
+                print(f"  profession:")
+                for name, lv in grp['professions']:
+                    trait = trait_by_name.get(name)
+                    jl = jl_by_name.get(name)
+                    if trait is None and jl is None:
+                        avail_t = ', '.join(trait_by_name) or '(none)'
+                        avail_j = ', '.join(jl_by_name) or '(none)'
+                        sys.exit(f"--profession {name!r}: not present on "
+                                 f"{comp['name']!r}. Active traits: {avail_t}. "
+                                 f"jobsLevel entries: {avail_j}")
+                    # Update trait.level if there's a matching trait.
+                    if trait is not None:
+                        cur_w = varint_width(trait['level'])
+                        new_w = varint_width(lv)
+                        if cur_w != new_w:
+                            sys.exit(f"--profession {name!r}: trait.level "
+                                     f"{trait['level']}→{lv} would change varint "
+                                     f"width ({cur_w}B→{new_w}B); refusing.")
+                        body_ba[trait['level_off']:trait['level_off']+cur_w] = (
+                            encode_varint(lv))
+                        print(f"    {name:>20}.trait.level: "
+                              f"{trait['level']} → {lv}")
+                        trait['level'] = lv
+                    # Update jobsLevel[name] if there's a matching map entry.
+                    if jl is not None:
+                        cur_w = varint_width(jl['level'])
+                        new_w = varint_width(lv)
+                        if cur_w != new_w:
+                            sys.exit(f"--profession {name!r}: jobsLevel "
+                                     f"{jl['level']}→{lv} would change varint "
+                                     f"width ({cur_w}B→{new_w}B); refusing.")
+                        body_ba[jl['level_off']:jl['level_off']+cur_w] = (
+                            encode_varint(lv))
+                        print(f"    {name:>20}.jobsLevel:  "
+                              f"{jl['level']} → {lv}")
+                        jl['level'] = lv
+                    if trait is None:
+                        print(f"    (note: {name!r} has no active-profession trait; "
+                              f"jobsLevel updated only)")
+                    elif jl is None:
+                        print(f"    (note: {name!r} has no jobsLevel entry; "
+                              f"trait.level updated only)")
+
+        resolved_targets.append((comp['name'], grp['int_fields'], grp['stat_targets'],
+                                 grp['rank'], grp['class_name'], grp['gear'],
+                                 grp['professions'], grp['trait_add'],
+                                 grp['trait_remove'], grp['reset_build']))
 
     # Apply inventory patches. Cross-128 patches are refused (handled inside
     # patch_inventory_item), so no byte shifts — but we re-locate the team
@@ -1284,16 +2526,48 @@ def main():
             print(f"  {label:>12}: {detail}  {'✓' if ok else '✗'}")
     if resolved_targets:
         rt_comps = enumerate_companions(rt_body)
-        for name, int_fields, stat_targets in resolved_targets:
+        for (name, int_fields, stat_targets, rank, class_name, gear,
+             professions, trait_add, trait_remove, reset_build) in resolved_targets:
             rt = next((c for c in rt_comps if c['name'] == name), None)
             if rt is None:
                 print(f"  {name}: NOT FOUND after round-trip ✗"); all_ok = False
                 continue
+            if class_name is not None:
+                got = rt.get('kind')
+                ok = got == class_name
+                if not ok: all_ok = False
+                print(f"  {name}.class: {got!r}  "
+                      f"{'✓' if ok else f'✗ (expected {class_name!r})'}")
+            if reset_build:
+                # After reset, upgrades may still be non-empty if --str/--dex/...
+                # were given in the same group (they're applied after the reset).
+                # Always-clean indicators: learntSkills empty + counters zeroed.
+                ok = (rt.get('learntSkills') == []
+                      and rt.get('usedAp') == 0 and rt.get('usedUpg') == 0)
+                if not ok: all_ok = False
+                print(f"  {name}.reset: skills={len(rt.get('learntSkills') or [])} "
+                      f"usedAp={rt.get('usedAp')} usedUpg={rt.get('usedUpg')}  "
+                      f"{'✓' if ok else '✗'}")
+                # If reset+class were both given, verify equipment was cleared.
+                if class_name is not None:
+                    rt_slots = find_companion_equipment(rt_body, rt)
+                    still_equipped = [s['slot'] for s in (rt_slots or [])
+                                       if s and s['kind'] == 'new']
+                    ok_eq = not still_equipped
+                    if not ok_eq: all_ok = False
+                    print(f"  {name}.unequip: still equipped={still_equipped or '(none)'}  "
+                          f"{'✓' if ok_eq else '✗'}")
             for field, expected in int_fields.items():
                 got = rt[field]
                 ok = got == expected
                 if not ok: all_ok = False
                 print(f"  {name}.{field}: {got}  {'✓' if ok else '✗ (expected '+str(expected)+')'}")
+            if rank is not None:
+                got = rt.get('rank')
+                ok = got == rank
+                if not ok: all_ok = False
+                print(f"  {name}.rank: {UNIT_RANK_NAMES.get(got, got)}  "
+                      f"{'✓' if ok else '✗ (expected '+UNIT_RANK_NAMES.get(rank, str(rank))+')'}")
             for stat_key, expected in stat_targets.items():
                 label = BASE_STAT_KEYS[stat_key]
                 got = sum(int(e['v']) for e in (rt.get('upgrades') or [])
@@ -1302,6 +2576,69 @@ def main():
                 if not ok: all_ok = False
                 print(f"  {name}.upgrades.{label}: {got:+d}  "
                       f"{'✓' if ok else '✗ (expected '+str(expected)+')'}")
+            if gear or professions or trait_add or trait_remove:
+                slots_rt = find_companion_equipment(rt_body, rt)
+                post_rt = (find_companion_post_equipment(rt_body, rt, slots_rt)
+                           if slots_rt else None)
+                if gear and slots_rt:
+                    for field, expected in gear.items():
+                        for s in slots_rt:
+                            if s is None or s['kind'] != 'new': continue
+                            if s.get(f'{field}_off') is None: continue
+                            got = s[field]
+                            ok = got == expected
+                            if not ok: all_ok = False
+                            print(f"  {name}.{s['slot']}.{field}: {got}  "
+                                  f"{'✓' if ok else f'✗ (expected {expected})'}")
+                if post_rt:
+                    rt_traits = {t['trait_kind']: t for t in post_rt['traits']
+                                 if t['kind'] == 'new'}
+                    rt_jobs = {j['job']: j for j in post_rt['jobsLevel']}
+                    for pn, expected in professions:
+                        # Verify EVERY side that was supposed to be updated.
+                        for label, lookup in (('trait', rt_traits),
+                                              ('jobsLevel', rt_jobs)):
+                            entry = lookup.get(pn)
+                            if entry is None: continue
+                            got = entry['level']
+                            ok = got == expected
+                            if not ok: all_ok = False
+                            print(f"  {name}.profession[{pn}].{label}: {got}  "
+                                  f"{'✓' if ok else f'✗ (expected {expected})'}")
+                    for tn in trait_add:
+                        ok = tn in rt_traits
+                        if not ok: all_ok = False
+                        print(f"  {name}.trait[{tn}] added: "
+                              f"{'✓' if ok else '✗ (not in round-tripped save)'}")
+                    for tn in trait_remove:
+                        ok = tn not in rt_traits
+                        if not ok: all_ok = False
+                        print(f"  {name}.trait[{tn}] removed: "
+                              f"{'✓' if ok else '✗ (still present)'}")
+    if path_patches:
+        rt_p = find_progress(rt_body)
+        if rt_p is None:
+            print("  Progress: NOT FOUND after round-trip ✗"); all_ok = False
+        else:
+            by_name = {p['path']: p for p in rt_p['pathInfo']}
+            for path_name, field, expected in path_patches:
+                got = by_name.get(path_name, {}).get(field)
+                ok = got == expected
+                if not ok: all_ok = False
+                print(f"  path[{path_name}].{field}: {got}  "
+                      f"{'✓' if ok else f'✗ (expected {expected})'}")
+    if wanted_patches:
+        rt_w = find_wanted(rt_body)
+        if rt_w is None:
+            print("  Wanted: NOT FOUND after round-trip ✗"); all_ok = False
+        else:
+            for key, expected in wanted_patches.items():
+                _, vkey, label = _WANTED_FLOAT_FIELDS[key]
+                got = rt_w[vkey]
+                ok = abs(got - float(expected)) < 1e-4
+                if not ok: all_ok = False
+                print(f"  Wanted.{label}: {got}  "
+                      f"{'✓' if ok else f'✗ (expected {expected})'}")
     if resolved_items:
         rt_inv = find_team_inventory(rt_body)
         for item_id, name, expected in resolved_items:
