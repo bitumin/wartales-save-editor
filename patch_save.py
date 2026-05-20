@@ -3,11 +3,12 @@
 
 With no flags, lists the current save state. Edits available:
   Global   : --gold N / --influence N / ... / --suspicion F / --path-xp PATH N /
-             --item NAME QTY
+             --item NAME QTY / --delay F / --heretic F / --used-stolen F /
+             --active 0|1 / --max-reached 0|1
   Companion: --companion NAME_OR_INDEX then any of
              --xp / --aptitude / --level / --rank / --str / --dex / --con / --wil /
              --mov / --crit / --used-aptitude / --used-upgrades /
-             --gear-level / --gear-quality / --class NAME /
+             --gear-level / --gear-quality / --gear-kind SLOT NAME / --class NAME /
              --profession NAME LEVEL / --trait NAME / --no-trait NAME
 
 Cross-128 edits that would change a varint width (1B↔5B) are refused.
@@ -463,22 +464,37 @@ def read_string(b: bytes, off: int):
 # `[len+1] [name]`.
 COMPANION_MARKER = b'\x91\x6a\x02'
 
+def _decode_unit_name(name_bytes: bytes):
+    """Validate a length-prefixed unit name. Accepts any script (Latin,
+    Cyrillic, CJK, ...) as long as the bytes are valid UTF-8 with no control
+    characters. Returns the decoded str, or None to reject — rejection also
+    filters random bytes that follow a coincidental COMPANION_MARKER hit."""
+    try:
+        name = name_bytes.decode('utf-8')
+    except UnicodeDecodeError:
+        return None
+    for ch in name:
+        if ord(ch) < 0x20 or 0x7f <= ord(ch) <= 0x9f:   # C0/C1 control chars
+            return None
+    return name
+
 def enumerate_unit_names(body: bytes):
     """Yield (name_offset, raw_name) for every plausible st.Unit in the body.
 
-    A name is a length-prefixed UTF-8 string preceded by COMPANION_MARKER.
-    We require the name to be 1..30 printable ASCII chars to avoid matching
-    arbitrary bytes that happen to follow the marker.
+    A name is a length-prefixed UTF-8 string (1..30 bytes) preceded by
+    COMPANION_MARKER. The name may be in any script; we reject only invalid
+    UTF-8 or control characters, which also rules out arbitrary bytes that
+    happen to follow the marker.
     """
     for m in re.finditer(re.escape(COMPANION_MARKER), body):
         off = m.end()
         if off >= len(body): continue
         plus1 = body[off]
-        if plus1 < 2 or plus1 > 31: continue   # 1..30-char name
+        if plus1 < 2 or plus1 > 31: continue   # 1..30 bytes
         n = plus1 - 1
-        name_bytes = body[off+1:off+1+n]
-        if not all(0x20 <= c < 0x7f for c in name_bytes): continue
-        yield off, name_bytes.decode('utf-8', errors='replace')
+        name = _decode_unit_name(body[off+1:off+1+n])
+        if name is None: continue
+        yield off, name
 
 # --- st.Unit.upgrades array (the actual stat-bonus source) ---
 # Each entry is `{a: AttributeKind (string), base: Bool, v: Int}`. UnitStats.load
@@ -797,23 +813,33 @@ def find_companion_block(body: bytes, name_off: int, search_limit: int = 1500):
 UNIT_RANK_NAMES = {0: 'null', 1: 'None', 2: 'Lieutenant', 3: 'Captain'}
 UNIT_RANK_VALUES = {v.lower(): k for k, v in UNIT_RANK_NAMES.items()}
 
-# Player-recruitable classes — every `kind` you can find on a companion
-# you hire at the inn / recruit via events, grouped by weapon archetype.
-# Enemy-only catalog entries (Rioter, Legion, Inquisition, Bandit, Sailor,
-# Viking, etc.) are intentionally excluded. From hlboot.dat string indices
-# 25280-25283 + 72276-72313.
+# Player-recruitable classes — every `kind` you can find on a companion you
+# hire at the inn / recruit via events, grouped by weapon archetype. The
+# FIRST entry of each group is the base (unspecialised) class, the rest its
+# specialisations. Enemy-only catalog entries (Rioter, Legion, Inquisition,
+# Bandit, Sailor, Viking, etc.) are intentionally excluded. Verified against
+# in-game saves (companions observed at level 1, then through specialisation).
 STARTER_CLASSES = {
-    'Sword (1H)':  ['Fighter', 'Swordmaster', 'Duellist'],
-    'Bow':         ['BeastMaster', 'Bowman', 'Hunter', 'Skirmisher'],
-    'Dagger':      ['Cutthroat', 'Poisoner', 'Assassin'],
-    'Polearm':     ['Harpooner', 'Herald', 'Pikeman', 'Halberdier'],
-    'Axe (2H)':    ['Berserker', 'Executioner', 'Sentinel', 'Barbarian'],
-    'Mace':        ['Vanguard', 'Smasher', 'Brawler'],
-    'Fist':        ['Wrestler', 'Bruiser', 'Slayer', 'Bully'],
-    'Crossbow':    ['ArbalistSpe01', 'ArbalistSpe02', 'ArbalistSpe03', 'ArbalistSpe04'],
-    'Thaumaturge': ['ThaumaturgeSpe01', 'ThaumaturgeSpe02', 'ThaumaturgeSpe03', 'ThaumaturgeSpe04'],
+    'Sword (1H)':  ['Swordman', 'Fighter', 'Protector', 'Swordmaster', 'Duellist'],
+    'Bow':         ['Bowman', 'BeastMaster', 'Hunter', 'Skirmisher'],
+    'Dagger':      ['Rogue', 'Cutthroat', 'Strategist', 'Poisoner', 'Assassin'],
+    'Polearm':     ['Spearman', 'Harpooner', 'Herald', 'Pikeman', 'Halberdier'],
+    'Axe (2H)':    ['Axeman', 'Berserker', 'Executioner', 'Sentinel', 'Barbarian'],
+    'Mace':        ['Brute', 'Vanguard', 'Smasher', 'Destroyer', 'Brawler'],
+    'Fist':        ['Pugilist', 'Wrestler', 'Bruiser', 'Slayer', 'Bully'],
+    'Crossbow':    ['Arbalist', 'ArbalistSpe01', 'ArbalistSpe02', 'ArbalistSpe03', 'ArbalistSpe04'],
+    'Thaumaturge': ['Thaumaturge', 'ThaumaturgeSpe01', 'ThaumaturgeSpe02', 'ThaumaturgeSpe03', 'ThaumaturgeSpe04'],
 }
 _STARTER_CLASS_IDS = [k for v in STARTER_CLASSES.values() for k in v]
+
+# Any class `kind` (spec or base) → the base `kind` of its weapon group: the
+# first entry of each STARTER_CLASSES group. A base class maps to itself; an
+# unknown `kind` is absent (revert skipped). reset_companion_build uses this
+# to mirror the in-game Brotherhood respec (class → base).
+_BASE_CLASS = {}
+for _ids in STARTER_CLASSES.values():
+    for _k in _ids:
+        _BASE_CLASS[_k] = _ids[0]
 
 def rewrite_class(body: bytearray, comp: dict, new_class: str) -> int:
     """Replace `kind` (the companion's class). Byte-shifts everything after
@@ -1157,10 +1183,12 @@ def _parse_item_ref(body, off):
         else:
             p += 1
     # kind: PString
+    kind_off = p
     try: item_kind, p = read_string(body, p)
     except Exception: return None
     if item_kind is None or len(item_kind) > 40: return None
     if not all(0x20 <= ord(c) < 0x7f for c in item_kind): return None
+    kind_end_off = p
     # flags: PFlags(enum) → addInt(bits+1) — but we don't need the value
     r = _read_addInt_safe(body, p)
     if r is None: return None
@@ -1169,7 +1197,8 @@ def _parse_item_ref(body, off):
     # correctly; level/quality offsets are captured as we go.
     info = {'kind': 'new', 'uid': uid, 'subclass': subclass,
             'item_kind': item_kind, 'level': None, 'quality': None,
-            'level_off': None, 'quality_off': None}
+            'level_off': None, 'quality_off': None,
+            'kind_off': kind_off, 'kind_end_off': kind_end_off}
     for fname, ftype in _ITEM_BODY_LAYOUT.get(subclass, []):
         if ftype == 'addInt':
             field_off = p
@@ -1300,22 +1329,107 @@ def _parse_trait_ref(body, off):
         if p >= len(body): return None
         if body[p] not in (0, 1): return None
         p += 1
-    # target: PSerializable<st.Unit> — assume existing ref (just a uid)
+    # target: PSerializable<st.Unit> — null, existing uid-only, or a NEW
+    # Unit. Relationship traits inline the other companion's full Unit body;
+    # _skip_new_unit walks past it. If the boundary can't be pinned, return
+    # None so the caller falls back to a partial-parse.
     if p >= len(body): return None
+    has_embedded_unit = False
     if body[p] == 0x00:
         p += 1                              # null target
     else:
         r = _read_addInt_safe(body, p)
         if r is None: return None
         tgt_uid, p2 = r
-        # If the next 2 bytes are Unit's CLID, it's a NEW Unit ref — we
-        # don't follow that. Otherwise, it's an existing ref (just uid).
         if p2 + 2 <= len(body) and bytes(body[p2:p2+2]) == b'\x91\x6a':
-            return None     # too complex to follow inline
-        p = p2
+            after = _skip_new_unit(body, p2)
+            if after is None: return None
+            p = after
+            has_embedded_unit = True
+        else:
+            p = p2
     return {'kind': 'new', 'uid': uid, 'trait_kind': trait_kind,
             'level': level, 'level_off': level_off,
-            'xp': xp, 'xp_off': xp_off, 'next_off': p}
+            'xp': xp, 'xp_off': xp_off, 'next_off': p,
+            'has_embedded_unit': has_embedded_unit}
+
+# A Unit body ends with a "counter block": a 4-byte float timer, then 9
+# zero bytes, then a 1-byte entry count, then the counter entries. The
+# header is distinctive enough to locate.
+def _looks_like_counter_header(body, p):
+    if p + 15 > len(body): return False
+    if (body[p] | body[p+1] | body[p+2] | body[p+3]) == 0: return False
+    if any(body[p+k] != 0 for k in range(4, 13)): return False
+    count = body[p+13]
+    return 1 <= count <= 0x3f
+
+# Given the offset just past an embedded Unit's counter-block header (`lo`)
+# and the offset of the parent's NEXT counter-block header (`L`), find the
+# byte where the parent Unit's job/jobsLevel/crewJob resumes — i.e. where
+# the embedded Unit's bytes end. Returns the smallest such offset or None.
+def _anchored_unit_end(body, lo, L):
+    lo = max(lo, L - 1024)
+    for j in range(lo, L - 1):
+        job = _parse_trait_ref(body, j)
+        if job is None: continue
+        p = job['next_off']
+        rvc = _read_addInt_safe(body, p)
+        if rvc is None: continue
+        jl_p1, p = rvc
+        if not (0 <= jl_p1 <= 50): continue
+        ok = True
+        for _ in range(max(0, jl_p1 - 1)):
+            try: k, p = read_string(body, p)
+            except Exception: ok = False; break
+            if k is None or not (2 <= len(k) <= 40): ok = False; break
+            if not all(0x20 <= ord(c) < 0x7f for c in k): ok = False; break
+            vv = _read_addInt_safe(body, p)
+            if vv is None: ok = False; break
+            if not (0 <= vv[0] <= 200): ok = False; break
+            p = vv[1]
+        if not ok: continue
+        crew = _parse_trait_ref(body, p)
+        if crew is not None and crew['next_off'] == L:
+            return j
+    return None
+
+_UNIT_RECURSION_LIMIT = 4
+_unit_recursion_depth = 0
+
+def _skip_new_unit(body, clid_off):
+    """Walk past an embedded NEW Unit (the target of a Relationship trait).
+    `clid_off` points at the 0x91 0x6a Unit-CLID. Returns the offset where
+    the parent structure resumes, or None if the boundary can't be pinned.
+    """
+    global _unit_recursion_depth
+    if _unit_recursion_depth >= _UNIT_RECURSION_LIMIT: return None
+    _unit_recursion_depth += 1
+    try:
+        p = clid_off + 2
+        if p >= len(body): return None
+        persist = body[p]; p += 1
+        if persist > 6: return None
+        if persist in (5, 6):
+            if p >= len(body): return None
+            p += 5 if body[p] >= 0x80 else 1
+        block = find_companion_block(body, p)
+        if block is None: return None
+        slots = find_companion_equipment(body, block)
+        if len(slots) != 9 or slots[-1] is None: return None
+        post = find_companion_post_equipment(body, block, slots)
+        if post is None or post.get('partial'): return None
+        C = post['crewJob']['next_off']            # embedded Unit's counters
+        if not _looks_like_counter_header(body, C): return None
+        limit = min(len(body) - 15, C + 200000)
+        scan = C + 14
+        while scan < limit:
+            if _looks_like_counter_header(body, scan):
+                j = _anchored_unit_end(body, C + 14, scan)
+                if j is not None: return j
+            scan += 1
+        return None
+    finally:
+        _unit_recursion_depth -= 1
 
 def find_max_observed_uid(body):
     """Scan body for occurrences of every CLID we know about and return
@@ -1397,9 +1511,15 @@ def find_companion_post_equipment(body, comp, slots):
        traits (PArray<UnitTrait>)  job (PSerializable<UnitTrait>)
        jobsLevel (PMap<String, PInt>)  crewJob (PSerializable<UnitTrait>)
 
-    Returns a dict on success. None if any field fails to parse
-    (whole-or-nothing — we don't want to expose partial data that
-    might be misaligned).
+    Returns a dict on success. If a trait body becomes unparseable
+    mid-array (typically a Relationship trait whose target inlines a
+    full NEW Unit body, e.g. companion-pair affinity), returns a
+    `partial=True` dict with the traits parsed so far + empty job /
+    jobsLevel / crewJob and a dummy end_off so the listing can still
+    show what we have. Byte-shifting edits (trait add/remove,
+    jobsLevel/job/crewJob) refuse to operate on partial blocks since
+    the offsets they need are unknown. Trait-level edits via
+    `level_off` on the successfully-parsed traits remain safe.
     """
     if not slots or slots[-1] is None: return None
     p = slots[-1]['next_off']
@@ -1421,9 +1541,22 @@ def find_companion_post_equipment(body, comp, slots):
     traits_p1, p = r
     if not (0 <= traits_p1 <= 30): return None
     traits = []
+    def _partial():
+        dummy = {'kind': 'null', 'next_off': p}
+        return {
+            'partial': True,
+            'baseSalary': baseSalary, 'baseSalary_off': baseSalary_off,
+            'dueSalary': dueSalary, 'dueSalary_off': dueSalary_off,
+            'traits': traits, 'traits_lp1_off': traits_lp1_off,
+            'traits_end_off': p,
+            'job': dummy, 'jobsLevel': [],
+            'jobsLevel_lp1_off': p, 'jobsLevel_end_off': p,
+            'crewJob': dummy, 'end_off': p,
+        }
     for _ in range(max(0, traits_p1 - 1)):
         t = _parse_trait_ref(body, p)
-        if t is None: return None
+        if t is None: return _partial()
+        t['start_off'] = p
         traits.append(t)
         p = t['next_off']
     traits_end_off = p
@@ -1548,6 +1681,7 @@ def _try_parse_wanted(body, clid_off):
         return None     # null persist for Wanted itself is implausible
     # delay (4B f32)
     if p + 4 > len(body): return None
+    delay_off = p
     delay = struct.unpack_from('<f', body, p)[0]
     p += 4
     # reasons array
@@ -1601,7 +1735,7 @@ def _try_parse_wanted(body, clid_off):
     if not _f32_sane(stolen): return None
     return {
         'clid_off': clid_off, 'body_end_off': p,
-        'persist': persist, 'delay': delay,
+        'persist': persist, 'delay_off': delay_off, 'delay': delay,
         'reasons': reasons, 'recentlySeenPlaces': places,
         'current_off': current_off, 'current': current,
         'active_off': active_off, 'active': bool(active),
@@ -1628,19 +1762,30 @@ def find_wanted(body):
             return info
     return None
 
-# CLI flag → (info dict key for the offset, info dict key for the current
-# value, human label). In-place f32 write — no byte shift.
-_WANTED_FLOAT_FIELDS = {
-    'suspicion': ('current_off', 'current', 'current'),
+# CLI flag → (info dict key for offset, info dict key for current value,
+# human label, kind). All writes are in-place, fixed-width — no byte shift.
+# 'f32' = 4-byte float; 'bool' = single 0/1 byte.
+_WANTED_FIELDS = {
+    'suspicion':    ('current_off',         'current',         'current',         'f32'),
+    'delay':        ('delay_off',           'delay',           'delay',           'f32'),
+    'active':       ('active_off',          'active',          'active',          'bool'),
+    'max_reached':  ('maxReached_off',      'maxReached',      'maxReached',      'bool'),
+    'heretic':      ('currentHeretic_off',  'currentHeretic',  'currentHeretic',  'f32'),
+    'used_stolen':  ('usedStolenItems_off', 'usedStolenItems', 'usedStolenItems', 'f32'),
 }
 
-def patch_wanted_float(body, info, cli_name, new_val):
-    off_key, val_key, label = _WANTED_FLOAT_FIELDS[cli_name]
+def patch_wanted_field(body, info, cli_name, new_val):
+    off_key, val_key, label, kind = _WANTED_FIELDS[cli_name]
     off = info[off_key]
     cur = info[val_key]
-    struct.pack_into('<f', body, off, float(new_val))
-    info[val_key] = float(new_val)
-    print(f"  Wanted.{label:<16}: {cur:>12g}  →  {new_val:<12g}")
+    if kind == 'f32':
+        struct.pack_into('<f', body, off, float(new_val))
+        info[val_key] = float(new_val)
+        print(f"  Wanted.{label:<16}: {cur:>12g}  →  {float(new_val):<12g}")
+    else:                                       # bool
+        body[off] = 1 if new_val else 0
+        info[val_key] = bool(new_val)
+        print(f"  Wanted.{label:<16}: {str(cur):>12}  →  {str(bool(new_val)):<12}")
     return True
 
 
@@ -1871,6 +2016,12 @@ def _add_companion_flags(p):
     p.add_argument('--gear-quality', dest='gear_quality', type=small_int, metavar='N',
                    help='set the quality field of every equipped item that has one '
                         '(0=common .. 4=legendary). Same constraints as --gear-level.')
+    p.add_argument('--gear-kind', dest='gear_kind', action='append', nargs=2,
+                   metavar=('SLOT', 'NAME'),
+                   help='swap the item-kind of an equipped SLOT (weapon, armor, '
+                        'helmet, trinket0, ...) to NAME. Splices the kind PString '
+                        '(byte-shift). Only existing items can be re-kinded; empty '
+                        'slots are left alone. Repeat for multiple slots.')
     p.add_argument('--profession', dest='profession', action='append', nargs=2,
                    metavar=('NAME', 'LEVEL'),
                    help='set profession NAME (Tinkerer, Alchemist, Blacksmith, Cook, '
@@ -1916,7 +2067,8 @@ _GLOBAL_FLAGS_NO_VALUE   = set()
 _GLOBAL_FLAGS_WITH_VALUE = (
     {'--output', '-o'}
     | {f'--{flag}' for _, flag in RESOURCES}
-    | {'--suspicion'}
+    | {'--suspicion', '--delay', '--heretic', '--used-stolen',
+       '--active', '--max-reached'}
 )
 _GLOBAL_FLAGS_WITH_2_VALUES = {'--item', '--path-xp', '--path-level'}
 _COMPANION_FLAGS_WITH_VALUE = {
@@ -1927,7 +2079,7 @@ _COMPANION_FLAGS_WITH_VALUE = {
     '--trait', '--no-trait',                    # single-arg add/remove
 }
 _COMPANION_FLAGS_NO_VALUE = {'--reset-build'}
-_COMPANION_FLAGS_WITH_2_VALUES = {'--profession'}
+_COMPANION_FLAGS_WITH_2_VALUES = {'--profession', '--gear-kind'}
 
 def _split_companion_groups(argv):
     """Pre-extract global flags from anywhere in argv, then split the
@@ -2028,11 +2180,19 @@ def _extract_companion_patches(group_args):
         try: lv_i = int(lv)
         except ValueError: sys.exit(f"--profession {tn!r}: level must be int, got {lv!r}")
         professions.append((tn, lv_i))
+    gear_kinds = {}    # slot_name → new item-kind string
+    for slot, name in (group_args.gear_kind or []):
+        if slot not in EQUIPMENT_SLOT_NAMES:
+            sys.exit(f"--gear-kind {slot!r}: unknown slot. Valid: "
+                     f"{', '.join(EQUIPMENT_SLOT_NAMES)}")
+        if not name or len(name) > 40 or not all(0x20 <= ord(c) < 0x7f for c in name):
+            sys.exit(f"--gear-kind {slot!r}: invalid item name {name!r}")
+        gear_kinds[slot] = name
     trait_add    = list(group_args.trait_add    or [])  # [name, ...]
     trait_remove = list(group_args.trait_remove or [])
     reset_build  = bool(group_args.reset_build)
     return (int_fields, stat_targets, rank, class_name, gear, professions,
-            trait_add, trait_remove, reset_build)
+            trait_add, trait_remove, reset_build, gear_kinds)
 
 def main():
     # Global parser owns input file, --output, resources, --item.
@@ -2059,6 +2219,17 @@ def main():
                         'Cross-128 changes are refused.')
     p.add_argument('--suspicion', type=float, metavar='F',
                    help='set Wanted.current (suspicion meter, f32 in-place)')
+    p.add_argument('--delay', dest='wanted_delay', type=float, metavar='F',
+                   help='set Wanted.delay (f32 in-place)')
+    p.add_argument('--heretic', dest='wanted_heretic', type=float, metavar='F',
+                   help='set Wanted.currentHeretic (f32 in-place)')
+    p.add_argument('--used-stolen', dest='wanted_used_stolen', type=float, metavar='F',
+                   help='set Wanted.usedStolenItems (f32 in-place)')
+    p.add_argument('--active', dest='wanted_active', type=int, choices=(0, 1),
+                   metavar='0|1', help='set Wanted.active flag (1B bool in-place)')
+    p.add_argument('--max-reached', dest='wanted_max_reached', type=int,
+                   choices=(0, 1), metavar='0|1',
+                   help='set Wanted.maxReached flag (1B bool in-place)')
     p.add_argument('--path-xp', dest='path_xp', action='append', nargs=2,
                    metavar=('PATH', 'N'),
                    help='set Progress.pathInfo[PATH].xp to N (in-place varint). '
@@ -2090,21 +2261,22 @@ def main():
         if not ga.companion:
             sys.exit("internal: companion group missing --companion target")
         (int_fields, stat_targets, rank, class_name, gear, professions,
-         trait_add, trait_remove, reset_build) = _extract_companion_patches(ga)
+         trait_add, trait_remove, reset_build, gear_kinds) = _extract_companion_patches(ga)
         if (not int_fields and not stat_targets and rank is None
                 and class_name is None and not gear and not professions
-                and not trait_add and not trait_remove and not reset_build):
+                and not trait_add and not trait_remove and not reset_build
+                and not gear_kinds):
             sys.exit(f"--companion {ga.companion!r}: no field patches given for this "
                      f"group (use --xp/--aptitude/--level/--rank/--class/--str/"
                      f"--dex/--con/--wil/--mov/--crit/--used-aptitude/"
-                     f"--used-upgrades/--gear-level/--gear-quality/--profession/"
-                     f"--trait/--no-trait/--reset-build)")
+                     f"--used-upgrades/--gear-level/--gear-quality/--gear-kind/"
+                     f"--profession/--trait/--no-trait/--reset-build)")
         parsed_groups.append({
             'identifier': ga.companion,
             'int_fields': int_fields,
             'stat_targets': stat_targets,
             'rank': rank, 'class_name': class_name,
-            'gear': gear, 'professions': professions,
+            'gear': gear, 'gear_kinds': gear_kinds, 'professions': professions,
             'trait_add': trait_add, 'trait_remove': trait_remove,
             'reset_build': reset_build,
         })
@@ -2182,10 +2354,15 @@ def main():
                 return f"{t['trait_kind']}(L{t['level']},xp{t['xp']})"
             traits_s = ', '.join(_trait_repr(t) for t in post['traits']) or '—'
             jobs_s = ', '.join(f"{j['job']}={j['level']}" for j in post['jobsLevel']) or '—'
-            print(f"        salary: base={post['baseSalary']} due={post['dueSalary']}  "
-                  f"job: {_trait_repr(post['job'])}  crewJob: {_trait_repr(post['crewJob'])}")
-            print(f"        traits: {traits_s}")
-            print(f"        jobsLevel: {jobs_s}")
+            if post.get('partial'):
+                print(f"        salary: base={post['baseSalary']} due={post['dueSalary']}  "
+                      f"(partial — Relationship trait blocks parse of job/jobsLevel/crewJob)")
+                print(f"        traits: {traits_s} (+ unparsed Relationship-trait remainder)")
+            else:
+                print(f"        salary: base={post['baseSalary']} due={post['dueSalary']}  "
+                      f"job: {_trait_repr(post['job'])}  crewJob: {_trait_repr(post['crewJob'])}")
+                print(f"        traits: {traits_s}")
+                print(f"        jobsLevel: {jobs_s}")
     print("  (upgrades-bonuses: each `Attr+N` = +N to that base stat. "
           "Trailing `*` = base:false (item/effect modifier).)")
 
@@ -2246,10 +2423,20 @@ def main():
                 sys.exit(f"--item {name!r}: qty {qty} must be >= 0")
             inv_patches.append((name, qty))
 
-    # Gather Wanted patches (in-place f32 write, no byte shift).
+    # Gather Wanted patches (in-place fixed-width writes, no byte shift).
     wanted_patches = {}     # cli_name → new_value
     if args.suspicion is not None:
         wanted_patches['suspicion'] = args.suspicion
+    if args.wanted_delay is not None:
+        wanted_patches['delay'] = args.wanted_delay
+    if args.wanted_heretic is not None:
+        wanted_patches['heretic'] = args.wanted_heretic
+    if args.wanted_used_stolen is not None:
+        wanted_patches['used_stolen'] = args.wanted_used_stolen
+    if args.wanted_active is not None:
+        wanted_patches['active'] = bool(args.wanted_active)
+    if args.wanted_max_reached is not None:
+        wanted_patches['max_reached'] = bool(args.wanted_max_reached)
 
     # Gather Path patches.
     path_patches = []   # [(path_name, field, new_val), ...]
@@ -2282,14 +2469,14 @@ def main():
         for path_name, field, val in path_patches:
             patch_path_int(body_ba, pp_info, path_name, field, val)
 
-    # Apply Wanted patches (in-place f32 writes).
+    # Apply Wanted patches (in-place fixed-width writes).
     if wanted_patches:
         wp_info = find_wanted(bytes(body_ba))
         if wp_info is None:
-            sys.exit("no Wanted block located in this save; cannot apply --suspicion")
+            sys.exit("no Wanted block located in this save; cannot apply Wanted patches")
         print(f"\nApplying {len(wanted_patches)} Wanted patch(es):")
         for key, val in wanted_patches.items():
-            patch_wanted_float(body_ba, wp_info, key, val)
+            patch_wanted_field(body_ba, wp_info, key, val)
 
     # Apply each companion group. We re-enumerate before each one so byte
     # shifts from a prior group's upgrades rewrite stay consistent.
@@ -2315,8 +2502,10 @@ def main():
         # most other byte-shifting ops in the unit's body), refund spent
         # aptitude, zero usedAp/usedUpg. Runs BEFORE --str/--dex (else lost)
         # and BEFORE the trait/equip block (whose offsets shift along with
-        # the rewrite). If --class is ALSO given, additionally null every
-        # equipped item — they're probably invalid for the new class.
+        # the rewrite). This mirrors the in-game Brotherhood respec, so it
+        # also reverts the class to its weapon-group base. An explicit
+        # --class wins instead, and then equipped items are nulled — they're
+        # probably invalid for the new class.
         if grp['reset_build']:
             reset_companion_build(body_ba, comp)
             comps = enumerate_companions(bytes(body_ba))
@@ -2325,6 +2514,12 @@ def main():
                 clear_companion_equipment(body_ba, comp)
                 comps = enumerate_companions(bytes(body_ba))
                 comp = resolve_companion(comps, grp['identifier'])
+            else:
+                base = _BASE_CLASS.get(comp['kind'])
+                if base is not None and base != comp['kind']:
+                    rewrite_class(body_ba, comp, base)
+                    comps = enumerate_companions(bytes(body_ba))
+                    comp = resolve_companion(comps, grp['identifier'])
         # Then upgrades-array edits (byte-shifting). Each set_upgrade_for_attr
         # call rewrites the full upgrades blob, so the comp dict's offsets
         # past upgrades_end_off become stale — we re-enumerate at the start
@@ -2355,6 +2550,10 @@ def main():
                 _, _, post = _relocate()
                 if post is None:
                     sys.exit(f"--no-trait {tn!r}: post-equipment block not located")
+                if post.get('partial'):
+                    sys.exit(f"--no-trait {tn!r}: {comp['name']!r}'s traits array "
+                             f"is only partially parseable (Relationship trait inlines a "
+                             f"NEW Unit); byte-shifting edits are refused.")
                 target = next((t for t in post['traits']
                                if t.get('kind') == 'new' and t.get('trait_kind') == tn),
                               None)
@@ -2363,6 +2562,10 @@ def main():
                                      if t.get('kind') == 'new')
                     sys.exit(f"--no-trait {tn!r}: not present on {comp['name']!r}. "
                              f"Available: {have or '(none)'}")
+                if target.get('has_embedded_unit'):
+                    sys.exit(f"--no-trait {tn!r}: this trait inlines another "
+                             f"companion's full Unit body (a Relationship trait); "
+                             f"removing it would corrupt the save — refused.")
                 # Find this trait's start offset by replaying the array walk.
                 start = post['traits_lp1_off']
                 # Skip array length prefix.
@@ -2392,6 +2595,10 @@ def main():
                 _, _, post = _relocate()
                 if post is None:
                     sys.exit(f"--trait {tn!r}: post-equipment block not located")
+                if post.get('partial'):
+                    sys.exit(f"--trait {tn!r}: {comp['name']!r}'s traits array "
+                             f"is only partially parseable (Relationship trait inlines a "
+                             f"NEW Unit); byte-shifting edits are refused.")
                 existing = {t.get('trait_kind') for t in post['traits']
                             if t.get('kind') == 'new'}
                 if tn in existing:
@@ -2409,11 +2616,46 @@ def main():
                 new_uid = find_max_observed_uid(bytes(body_ba)) + 1
                 trait_blob = encode_trait_ref(new_uid, tn)
                 body_ba[start:start+old_len_w] = encode_varint(new_n_p1)
-                # Insert the new trait at the END of the traits array
-                # (just before traits_end_off). The length prefix was the
-                # same width, so traits_end_off didn't shift.
-                body_ba[post['traits_end_off']:post['traits_end_off']] = trait_blob
+                # Insert before any embedded-unit (Relationship) trait so it
+                # stays last — _skip_new_unit relies on job/jobsLevel/crewJob
+                # immediately following the embedded Unit. Else append at end.
+                # The length prefix kept the same width, so these offsets
+                # didn't shift.
+                embedded = next((t for t in post['traits']
+                                 if t.get('has_embedded_unit')
+                                 and t.get('start_off') is not None), None)
+                ins_at = embedded['start_off'] if embedded else post['traits_end_off']
+                body_ba[ins_at:ins_at] = trait_blob
                 print(f"    {tn:>20}: added ({len(trait_blob)}B, uid={new_uid})")
+
+        # 2b) Equipment kind swaps (--gear-kind) — variable-width PString
+        #     splice. Apply later slots first so earlier kind_off offsets
+        #     stay valid; re-locate after each so the next splice is fresh.
+        if grp.get('gear_kinds'):
+            print(f"  --gear-kind:")
+            _, slots, _ = _relocate()
+            order = []   # (slot_index, slot_name) for slots that need a swap
+            for idx, s in enumerate(slots):
+                if s is None or s['kind'] != 'new': continue
+                want = grp['gear_kinds'].get(s['slot'])
+                if want is not None and want != s['item_kind']:
+                    order.append((idx, s['slot']))
+            # Refuse swaps targeting an empty / nonexistent slot.
+            for slot_name, want in grp['gear_kinds'].items():
+                cur = next((s for s in slots if s and s['slot'] == slot_name), None)
+                if cur is None or cur['kind'] != 'new':
+                    sys.exit(f"--gear-kind {slot_name!r}: slot is empty or not an "
+                             f"editable item on {comp['name']!r}; only existing "
+                             f"items can be re-kinded.")
+            for idx, slot_name in sorted(order, key=lambda t: -t[0]):
+                _, slots, _ = _relocate()
+                s = slots[idx]
+                if s is None or s['kind'] != 'new' or s['slot'] != slot_name:
+                    sys.exit(f"--gear-kind {slot_name!r}: slot moved unexpectedly")
+                old_kind = s['item_kind']
+                new_kind = grp['gear_kinds'][slot_name]
+                body_ba[s['kind_off']:s['kind_end_off']] = encode_string(new_kind)
+                print(f"    {slot_name:>20}: '{old_kind}' → '{new_kind}'")
 
         # 3) Equipment + profession (in-place edits — no byte shift).
         if grp['gear'] or grp['professions']:
@@ -2436,6 +2678,9 @@ def main():
                                  if t['kind'] == 'new'}
                 jl_by_name = {j['job']: j for j in post['jobsLevel']}
                 print(f"  profession:")
+                if post.get('partial'):
+                    print(f"    (post-equipment is partial — jobsLevel map "
+                          f"unavailable; will edit trait.level only)")
                 for name, lv in grp['professions']:
                     trait = trait_by_name.get(name)
                     jl = jl_by_name.get(name)
@@ -2481,7 +2726,8 @@ def main():
         resolved_targets.append((comp['name'], grp['int_fields'], grp['stat_targets'],
                                  grp['rank'], grp['class_name'], grp['gear'],
                                  grp['professions'], grp['trait_add'],
-                                 grp['trait_remove'], grp['reset_build']))
+                                 grp['trait_remove'], grp['reset_build'],
+                                 grp.get('gear_kinds', {})))
 
     # Apply inventory patches. Cross-128 patches are refused (handled inside
     # patch_inventory_item), so no byte shifts — but we re-locate the team
@@ -2527,7 +2773,8 @@ def main():
     if resolved_targets:
         rt_comps = enumerate_companions(rt_body)
         for (name, int_fields, stat_targets, rank, class_name, gear,
-             professions, trait_add, trait_remove, reset_build) in resolved_targets:
+             professions, trait_add, trait_remove, reset_build,
+             gear_kinds) in resolved_targets:
             rt = next((c for c in rt_comps if c['name'] == name), None)
             if rt is None:
                 print(f"  {name}: NOT FOUND after round-trip ✗"); all_ok = False
@@ -2576,10 +2823,18 @@ def main():
                 if not ok: all_ok = False
                 print(f"  {name}.upgrades.{label}: {got:+d}  "
                       f"{'✓' if ok else '✗ (expected '+str(expected)+')'}")
-            if gear or professions or trait_add or trait_remove:
+            if gear or professions or trait_add or trait_remove or gear_kinds:
                 slots_rt = find_companion_equipment(rt_body, rt)
                 post_rt = (find_companion_post_equipment(rt_body, rt, slots_rt)
                            if slots_rt else None)
+                for slot_name, expected in (gear_kinds or {}).items():
+                    s = next((x for x in (slots_rt or [])
+                              if x and x['slot'] == slot_name), None)
+                    ok = s is not None and s['kind'] == 'new' and s['item_kind'] == expected
+                    if not ok: all_ok = False
+                    got = s['item_kind'] if s and s['kind'] == 'new' else '(missing)'
+                    print(f"  {name}.{slot_name}.kind: {got}  "
+                          f"{'✓' if ok else f'✗ (expected {expected})'}")
                 if gear and slots_rt:
                     for field, expected in gear.items():
                         for s in slots_rt:
@@ -2633,9 +2888,12 @@ def main():
             print("  Wanted: NOT FOUND after round-trip ✗"); all_ok = False
         else:
             for key, expected in wanted_patches.items():
-                _, vkey, label = _WANTED_FLOAT_FIELDS[key]
+                _, vkey, label, kind = _WANTED_FIELDS[key]
                 got = rt_w[vkey]
-                ok = abs(got - float(expected)) < 1e-4
+                if kind == 'f32':
+                    ok = abs(got - float(expected)) < 1e-4
+                else:
+                    ok = bool(got) == bool(expected)
                 if not ok: all_ok = False
                 print(f"  Wanted.{label}: {got}  "
                       f"{'✓' if ok else f'✗ (expected {expected})'}")

@@ -245,8 +245,8 @@
 
 <script type="module">
 /* ============================================================
- *  Wartales save editor — port of patch_save.py
- *  Runs entirely client-side. No network.
+ *  Wartales save editor
+ *  by bitumin
  * ============================================================ */
 
 // Small DOM helper. textContent only, never innerHTML.
@@ -346,22 +346,180 @@ const EQUIPMENT_SLOT_NAMES = [
   'trinket0','trinket1','trinket2','trinket3',
 ];
 
-// Player-recruitable classes — every `kind` you can find on a companion
-// you hire at the inn / recruit via events. Grouped by weapon archetype.
-// Enemy-only catalog entries (Rioter, Legion, Inquisition, Bandit, Sailor,
-// Viking, etc.) are intentionally excluded. Sourced from hlboot.dat's class
-// catalog (string indices 25280-25283 + 72276-72313).
-const STARTER_CLASSES = [
-  ['Sword (1H)',  ['Fighter', 'Swordmaster', 'Duellist']],
-  ['Bow',         ['BeastMaster', 'Bowman', 'Hunter', 'Skirmisher']],
-  ['Dagger',      ['Cutthroat', 'Poisoner', 'Assassin']],
-  ['Polearm',     ['Harpooner', 'Herald', 'Pikeman', 'Halberdier']],
-  ['Axe (2H)',    ['Berserker', 'Executioner', 'Sentinel', 'Barbarian']],
-  ['Mace',        ['Vanguard', 'Smasher', 'Brawler']],
-  ['Fist',        ['Wrestler', 'Bruiser', 'Slayer', 'Bully']],
-  ['Crossbow',    ['ArbalistSpe01', 'ArbalistSpe02', 'ArbalistSpe03', 'ArbalistSpe04']],
-  ['Thaumaturge', ['ThaumaturgeSpe01', 'ThaumaturgeSpe02', 'ThaumaturgeSpe03', 'ThaumaturgeSpe04']],
+// Curated trait list for the add-trait dropdown. Names sourced from
+// hlboot.dat's TraitKind enum + observed trait_kind strings in saves.
+// Tavern-NPC traits, opaque relationship traits, and class kinds are
+// intentionally excluded.
+const TRAIT_OPTIONS = [
+  ['Personality (positive)', [
+    'Brave','Smart','Confident','Stoic','Cautious','Lucky','Robust','HardSkin',
+    'Colossus','Vivid','EagleEyed','GreatVitality','Glorious','Resilient',
+    'Sociable','Worker','Volunteer','Glouton','Methodic','Attentive','Sniper',
+    'Instinctive','Lone','Merciful','Protector','ShieldLover','Opportunist',
+    'Savior','Gourmand',
+  ]],
+  ['Personality (negative)', [
+    'Sickly','Unlucky','Slacker','Depressive','Bloodthirsty','Tyrannical',
+    'Masochist','Squinting','Superstitious','Maniac','Megalomaniac','Allergic',
+    'Addict','Heartless','Misanthropic','HotTempered','Bitter','Desperate',
+    'Agoraphobic','Nyctophobic','Grumpy','Bootleg','RiskPremium','Delicate',
+    'Pretending','Snorer','Stupid','BadLoser','Disrespectful','Mistrustful',
+  ]],
+  ['Specialist', [
+    'TwoHandedSpecialist','OneHandedSpecialist',
+  ]],
+  ['Profession (leveled)', [
+    'Tinkerer','Alchemist','Blacksmith','Cook','Miner','Woodcutter','Thief',
+    'Hunter','Fisherman','Trapper','Bard','Scholar',
+  ]],
+  ['Lore / Special', [
+    'BoarRaised','BardBorn','DisciplinedTracker','DeadDrunk','OarsmenChief',
+    'Horsy','AnimalOwner','Collector','EnemyBurned','LycanLiker','LycanHater',
+    'RogueApothecary','GosenbergLover','AlazarLover','EdoranLover','HaragLover',
+    'DeathDefying','FormerIncompetent','Orthodoxe','BaneOfSeas',
+  ]],
 ];
+
+// Curated item-kind lists per equipment subclass. Filtered to drop
+// NPC-only (Beast/Spe/Skill), starting/base placeholders, and oil/status
+// status-effect names that share the prefix. Sourced from hlboot.dat.
+const EQUIPMENT_OPTIONS = {
+  Weapon: [
+    // 2H Axes
+    'Axe2HUncoCraftT1','Axe2HUncoCraftT2','Axe2HUncoCraftT3','Axe2HUncoCraftT4',
+    'Axe2HRareCraftT5','Axe2HRareSkelmar','Axe2HRarePit1',
+    'Axe2HUncoInquisition','Axe2HUncoOutlaws','Axe2HUncoRoyalKnights',
+    'Axe2HCommonCompanions','Axe2HCommonTrackers',
+    'Axe2HLegendaryChampion19','Axe2HLegendaryCraftIR2','Axe2HLegendaryInquisition',
+    'Axe2HLegendaryLegion','Axe2HLegendaryRuin8',
+    // 1H Axes
+    'AxeUncoCraftT1','AxeUncoCraftT2','AxeUncoCraftT3','AxeUncoCraftT4',
+    'AxeRareCraftT5','AxeRareCompanion',
+    // Swords
+    'SwordUncoCraftT1','SwordUncoCraftT2','SwordUncoCraftT3','SwordUncoCraftT4',
+    'SwordRareCraftT5','SwordRareGuard','SwordRareInquisition','SwordRarePirates',
+    'SwordUncoCompanion','SwordRareFugitive02','SwordRareFugitive19',
+    'SwordRareSkelmar','SwordRarePit1',
+    // Daggers
+    'DaggerUncoCraftT1','DaggerUncoCraftT2','DaggerUncoCraftT3','DaggerUncoCraftT4',
+    'DaggerRareCraftT5',
+    // Maces 1H/2H
+    'MaceUncoCraftT1','MaceUncoCraftT2','MaceUncoCraftT3','MaceUncoCraftT4',
+    'MaceRareCraftT5',
+    'Mace2HUncoCraftT1','Mace2HUncoCraftT2','Mace2HUncoCraftT3','Mace2HUncoCraftT4',
+    'Mace2HRareCraftT5',
+    // Polearms
+    'PolearmUncoCraftT1','PolearmUncoCraftT2','PolearmUncoCraftT3','PolearmUncoCraftT4',
+    'PolearmRareCraftT5',
+    'Polearm2HUncoCraftT1','Polearm2HUncoCraftT2','Polearm2HUncoCraftT3','Polearm2HUncoCraftT4',
+    'Polearm2HRareCraftT5',
+    // Bows
+    'BowUncoCraftT1','BowUncoCraftT2','BowUncoCraftT3','BowUncoCraftT4',
+    'BowRareCraftT5','BowUncoCompanions','BowUncoDeserters',
+    // Crossbows
+    'CrossbowUncoCraftT1','CrossbowUncoCraftT2','CrossbowUncoCraftT3','CrossbowUncoCraftT4',
+    'CrossbowRareCraftT5',
+    // Fists
+    'FistUncoCraftT1','FistUncoCraftT2','FistUncoCraftT3','FistUncoCraftT4',
+    'FistRareCraftT5',
+    // Censers
+    'CenserUncoCraftT1','CenserUncoCraftT2','CenserUncoCraftT3',
+    'CenserRareCraftT4','CenserRareCraftT5','CenserUncoCompanions',
+    'CenserUncoInquisition','CenserUncoRoyalKnights','CenserCommonAlazar',
+    'CenserCommonOutlaws','CenserRareTrackers',
+    'CenserLegendaryArenaA2','CenserLegendaryRuinsA2',
+  ],
+  Armor: [
+    'LightArmorUncoCraftT1','LightArmorUncoCraftT2','LightArmorUncoCraftT3','LightArmorUncoCraftT4',
+    'LightArmorRareCraftT5','LightArmorUncoCompanions','LightArmorRareCompanions',
+    'LightArmorUncoInquisition','LightArmorUncoOutlaws','LightArmorUncoTrackers',
+    'MediumArmorUncoCraftT1','MediumArmorUncoCraftT2','MediumArmorUncoCraftT3','MediumArmorUncoCraftT4',
+    'MediumArmorRareCraftT5','MediumArmorUncoCompanions','MediumArmorRareCompanions',
+    'MediumArmorUncoInquisition','MediumArmorUncoOutlaws','MediumArmorUncoRoyalKnights',
+    'HeavyArmorUncoCraftT1','HeavyArmorUncoCraftT2','HeavyArmorUncoCraftT3','HeavyArmorUncoCraftT4',
+    'HeavyArmorRareCraftT5','HeavyArmorUncoCompanions','HeavyArmorRareCompanion',
+    'HeavyArmorUncoInquisition','HeavyArmorUncoLegion','HeavyArmorUncoRoyalKnights',
+  ],
+  Helmet: [
+    'LightHelmetUncoCraftT1','LightHelmetUncoCraftT2','LightHelmetUncoCraftT3','LightHelmetUncoCraftT4',
+    'LightHelmetRareCraftT5','LightHelmetUncoCompanions','LightHelmetRareCompanions',
+    'LightHelmetUncoInquisition','LightHelmetUncoOutlaws','LightHelmetUncoTrackers',
+    'MediumHelmetUncoCraftT1','MediumHelmetUncoCraftT2','MediumHelmetUncoCraftT3','MediumHelmetUncoCraftT4',
+    'MediumHelmetRareCraftT5','MediumHelmetUncoCompanions','MediumHelmetRareCompanions',
+    'HeavyHelmetUncoCraftT1','HeavyHelmetUncoCraftT2','HeavyHelmetUncoCraftT3','HeavyHelmetUncoCraftT4',
+    'HeavyHelmetRareCraftT5','HeavyHelmetUncoInquisition','HeavyHelmetUncoLegion',
+    'HeavyHelmetUncoRoyalKnights',
+  ],
+  // "Item" subclass with prefix-keyed buckets — the right list for a slot
+  // depends on what's already there (BackAcc vs BeltAcc vs throwing item).
+  Item_BackAcc: [
+    'BackAccAlchemyResources','BackAccBehediteCompass','BackAccBlacksmithQuality',
+    'BackAccBlacksmithResources','BackAccBushHammer','BackAccCookingPot',
+    'BackAccCookResources','BackAccErkeshetTool','BackAccGreyMass',
+    'BackAccHookAndLine','BackAccLogger','BackAccMiner','BackAccPickaxe',
+    'BackAccPillow','BackAccProsperity','BackAccScholarMap',
+    'BackAccScholarResources','BackAccSecondProfession','BackAccThiefStealNoPrison',
+    'BackAccThiefTools','BackAccTinkererResources','BackAccTrapperResources',
+    'BackAccTrapperTools','BackAccUrashuNecklace','BackAccWeavingTool',
+    'BackAccWoodLogger','BackAccWoodResources',
+  ],
+  Item_BeltAcc: [
+    'BackAccGoldsmithPliers','BeltAccAllyAdjacent','BeltAccAntiBoarding',
+    'BeltAccBaseActionOnly','BeltAccBallista','BeltAccBarbs','BeltAccBlessing',
+    'BeltAccBoarding','BeltAccCriticalChance','BeltAccCritBonus','BeltAccCritDmg',
+    'BeltAccGoldTeeth','BeltAccGoldsmithPliers','BeltAccGuardian','BeltAccHumanTorch',
+    'BeltAccMudGuard','BeltAccProtection1','BeltAccProtection2',
+    'BeltAccPushDistance','BeltAccSupport','BeltAccSwordmanGloves',
+    'BeltAccTrapperBook','BeltAccLegendaryArenaTrophy',
+  ],
+  Item_Throw: [
+    'ThrowingKnifeT2','ThrowingKnifeT3','ThrowingKnifeT4','ThrowingKnifeT5',
+    'AxeThrowT2','AxeThrowT3','AxeThrowT4','AxeThrowT5',
+  ],
+};
+
+// Decide which curated list to offer for a given slot + currently-equipped
+// item. Slots map to a subclass, and within the Item subclass the prefix
+// of the current kind selects the right bucket.
+function itemOptionsForSlot(slotName, currentSubclass, currentKind) {
+  if (currentSubclass === 'Weapon') return EQUIPMENT_OPTIONS.Weapon;
+  if (currentSubclass === 'Armor')  return EQUIPMENT_OPTIONS.Armor;
+  if (currentSubclass === 'Helmet') return EQUIPMENT_OPTIONS.Helmet;
+  if (currentSubclass === 'Item') {
+    if (currentKind?.startsWith('BackAcc')) return EQUIPMENT_OPTIONS.Item_BackAcc;
+    if (currentKind?.startsWith('BeltAcc')) return EQUIPMENT_OPTIONS.Item_BeltAcc;
+    if (currentKind?.startsWith('Throwing') || currentKind?.startsWith('AxeThrow'))
+      return EQUIPMENT_OPTIONS.Item_Throw;
+  }
+  return null;     // subclass we don't curate (Tool, BrewBarrel, Consumable)
+}
+
+// Player-recruitable classes — every `kind` you can find on a companion you
+// hire at the inn / recruit via events, grouped by weapon archetype. The
+// FIRST entry of each group is the base (unspecialised) class, the rest its
+// specialisations. Enemy-only catalog entries (Rioter, Legion, Inquisition,
+// Bandit, Sailor, Viking, etc.) are intentionally excluded. Verified against
+// in-game saves (companions observed at level 1, then through specialisation).
+const STARTER_CLASSES = [
+  ['Sword (1H)',  ['Swordman', 'Fighter', 'Protector', 'Swordmaster', 'Duellist']],
+  ['Bow',         ['Bowman', 'BeastMaster', 'Hunter', 'Skirmisher']],
+  ['Dagger',      ['Rogue', 'Cutthroat', 'Strategist', 'Poisoner', 'Assassin']],
+  ['Polearm',     ['Spearman', 'Harpooner', 'Herald', 'Pikeman', 'Halberdier']],
+  ['Axe (2H)',    ['Axeman', 'Berserker', 'Executioner', 'Sentinel', 'Barbarian']],
+  ['Mace',        ['Brute', 'Vanguard', 'Smasher', 'Destroyer', 'Brawler']],
+  ['Fist',        ['Pugilist', 'Wrestler', 'Bruiser', 'Slayer', 'Bully']],
+  ['Crossbow',    ['Arbalist', 'ArbalistSpe01', 'ArbalistSpe02', 'ArbalistSpe03', 'ArbalistSpe04']],
+  ['Thaumaturge', ['Thaumaturge', 'ThaumaturgeSpe01', 'ThaumaturgeSpe02', 'ThaumaturgeSpe03', 'ThaumaturgeSpe04']],
+];
+
+// Any class `kind` (spec or base) → the base `kind` of its weapon group: the
+// first entry of each STARTER_CLASSES group. A base class maps to itself; an
+// unknown `kind` is absent (revert skipped). reset-build uses this to mirror
+// the in-game Brotherhood respec (class → base).
+const _BASE_CLASS = new Map();
+for (const [, ids] of STARTER_CLASSES) {
+  for (const k of ids) _BASE_CLASS.set(k, ids[0]);
+}
 
 // =========================================================
 //  LOW-LEVEL CODEC
@@ -414,6 +572,7 @@ function readVarint(b, off) {
 function tryReadVarint(b, off) { try { return readVarint(b, off); } catch { return null; } }
 
 const _td = new TextDecoder('utf-8', { fatal: false });
+const _tdFatal = new TextDecoder('utf-8', { fatal: true });
 const _te = new TextEncoder();
 
 function encodeString(s) {
@@ -715,20 +874,26 @@ function patchInventoryItem(body, entry, newQty) {
 // =========================================================
 //  COMPANIONS — name/kind/woman + post-skinData block + upgrades
 // =========================================================
+// A name may be in any script (Latin, Cyrillic, CJK, ...); we reject only
+// invalid UTF-8 or control characters, which also rules out arbitrary bytes
+// that happen to follow a coincidental COMPANION_MARKER hit.
 function* enumerateUnitNames(body) {
   for (const m of findAll(body, COMPANION_MARKER)) {
     const off = m + COMPANION_MARKER.length;
     if (off >= body.length) continue;
     const plus1 = body[off];
-    if (plus1 < 2 || plus1 > 31) continue;
+    if (plus1 < 2 || plus1 > 31) continue;   // 1..30 bytes
     const n = plus1 - 1;
+    let name;
+    try { name = _tdFatal.decode(body.subarray(off + 1, off + 1 + n)); }
+    catch { continue; }                      // invalid UTF-8 → not a name
     let valid = true;
-    for (let k = 0; k < n; k++) {
-      const c = body[off + 1 + k];
-      if (!(c >= 0x20 && c < 0x7f)) { valid = false; break; }
+    for (const ch of name) {
+      const o = ch.codePointAt(0);
+      if (o < 0x20 || (o >= 0x7f && o <= 0x9f)) { valid = false; break; }
     }
     if (!valid) continue;
-    yield [off, _td.decode(body.subarray(off + 1, off + 1 + n))];
+    yield [off, name];
   }
 }
 
@@ -1097,6 +1262,7 @@ function _parseItemRef(body, off) {
     if (p >= body.length) return null;
     p += body[p] >= 0x80 ? 5 : 1;
   }
+  const kind_off = p;
   let itemKind;
   try { [itemKind, p] = readString(body, p); } catch { return null; }
   if (!itemKind || itemKind.length > 40) return null;
@@ -1104,8 +1270,10 @@ function _parseItemRef(body, off) {
     const c = itemKind.charCodeAt(i);
     if (!(c >= 0x20 && c < 0x7f)) return null;
   }
+  const kind_end_off = p;
   let r2 = tryReadVarint(body, p); if (!r2) return null; p = r2[1];  // flags
   const info = { kind: 'new', uid, subclass, item_kind: itemKind,
+                 kind_off, kind_end_off,
                  level: null, level_off: null, quality: null, quality_off: null };
   for (const [fname, ftype] of ITEM_BODY_LAYOUT[subclass] || []) {
     if (ftype === 'int') {
@@ -1190,17 +1358,132 @@ function _parseTraitRef(body, off) {
     if (body[p] !== 0 && body[p] !== 1) return null;
     p += 1;
   }
-  // target ref — assume existing (uid only) or null. Don't follow a NEW Unit.
+  // target ref — null, existing uid-only, or a NEW Unit. A NEW Unit target
+  // (Relationship traits inline the other companion's full Unit body) is
+  // walked past with _skipNewUnit. If that can't pin the boundary, return
+  // null so the caller falls back to a partial-parse.
   if (p >= body.length) return null;
+  let hasEmbeddedUnit = false;
   if (body[p] === 0) p += 1;
   else {
     const r2 = tryReadVarint(body, p); if (!r2) return null;
     const p2 = r2[1];
-    if (p2 + 2 <= body.length && body[p2] === 0x91 && body[p2 + 1] === 0x6a) return null;
-    p = p2;
+    if (p2 + 2 <= body.length && body[p2] === 0x91 && body[p2 + 1] === 0x6a) {
+      const after = _skipNewUnit(body, p2);
+      if (after == null) return null;
+      p = after;
+      hasEmbeddedUnit = true;
+    } else {
+      p = p2;
+    }
   }
   return { kind: 'new', uid, trait_kind: traitKind,
-           level, level_off, xp, xp_off, next_off: p };
+           level, level_off, xp, xp_off, next_off: p, hasEmbeddedUnit };
+}
+
+// A Unit's body ends with a "counter block": a 4-byte float timer, then 9
+// zero bytes, then a 1-byte entry count, then the counter entries. This
+// header is distinctive enough to locate.
+function _looksLikeCounterHeader(body, p) {
+  if (p + 15 > body.length) return false;
+  if ((body[p] | body[p+1] | body[p+2] | body[p+3]) === 0) return false;
+  for (let k = 4; k < 13; k++) if (body[p+k] !== 0) return false;
+  const count = body[p+13];
+  return count >= 1 && count <= 0x3f;
+}
+
+// Given the offset just past an embedded Unit's counter-block header range
+// (`lo`) and the offset of the NEXT counter-block header (`L`), find the
+// byte where the parent Unit's job/jobsLevel/crewJob sequence begins —
+// i.e. where the embedded Unit's bytes end. Returns the smallest offset
+// whose (job, jobsLevel, crewJob) parse lands exactly on `L`.
+function _anchoredUnitEnd(body, lo, L) {
+  // The parent's job + jobsLevel + crewJob that sit between the embedded
+  // Unit's end and the parent's counter block are small; only search a
+  // bounded window before L so deep counter-block bytes can't false-match.
+  lo = Math.max(lo, L - 1024);
+  for (let j = lo; j < L - 1; j++) {
+    const job = _parseTraitRef(body, j);
+    if (!job) continue;
+    let p = job.next_off;
+    const rvc = tryReadVarint(body, p); if (!rvc) continue;
+    const jl_p1 = rvc[0]; p = rvc[1];
+    if (!(jl_p1 >= 0 && jl_p1 <= 50)) continue;
+    let ok = true;
+    for (let i = 0; i < Math.max(0, jl_p1 - 1); i++) {
+      let k; try { [k, p] = readString(body, p); } catch { ok = false; break; }
+      if (!k || k.length < 2 || k.length > 40) { ok = false; break; }
+      for (let m = 0; m < k.length; m++) {
+        const c = k.charCodeAt(m);
+        if (!(c >= 0x20 && c < 0x7f)) { ok = false; break; }
+      }
+      if (!ok) break;
+      const vv = tryReadVarint(body, p); if (!vv) { ok = false; break; }
+      if (!(vv[0] >= 0 && vv[0] <= 200)) { ok = false; break; }
+      p = vv[1];
+    }
+    if (!ok) continue;
+    const crew = _parseTraitRef(body, p);
+    if (crew && crew.next_off === L) return j;
+  }
+  return null;
+}
+
+// Walk past an embedded NEW Unit (the target of a Relationship trait).
+// `clidOff` points at the 0x91 0x6a Unit-CLID. Returns the offset where the
+// parent structure resumes, or null if the boundary can't be pinned.
+let _unitRecursionDepth = 0;
+const _UNIT_RECURSION_LIMIT = 4;
+function _skipNewUnit(body, clidOff) {
+  if (_unitRecursionDepth >= _UNIT_RECURSION_LIMIT) return null;
+  _unitRecursionDepth++;
+  try {
+    let p = clidOff + 2;
+    if (p >= body.length) return null;
+    const persist = body[p++]; if (persist > 6) return null;
+    if (persist === 5 || persist === 6) {
+      if (p >= body.length) return null;
+      p += body[p] >= 0x80 ? 5 : 1;
+    }
+    const block = findCompanionBlock(body, p);
+    if (!block) return null;
+    const slots = findCompanionEquipment(body, block);
+    if (slots.length !== 9 || !slots[slots.length - 1]) return null;
+    const post = findCompanionPostEquipment(body, slots);
+    if (!post || post.partial) return null;
+    const C = post.crewJob.next_off;           // embedded Unit's counter block
+    if (!_looksLikeCounterHeader(body, C)) return null;
+    // The embedded Unit's counter block runs until the parent Unit's own
+    // counter block. Scan forward for that next header, then anchor-search
+    // for the job/jobsLevel/crewJob boundary in between.
+    const limit = Math.min(body.length - 15, C + 200000);
+    for (let scan = C + 14; scan < limit; scan++) {
+      if (!_looksLikeCounterHeader(body, scan)) continue;
+      const j = _anchoredUnitEnd(body, C + 14, scan);
+      if (j != null) return j;
+    }
+    return null;
+  } finally {
+    _unitRecursionDepth--;
+  }
+}
+
+// Returned when a trait body is unparseable mid-array (typically a
+// Relationship trait whose target inlines a full NEW Unit). The caller
+// still gets the parsed-so-far traits for display; downstream edits that
+// shift bytes (add/remove trait, jobsLevel) are skipped via the
+// `partial` flag.
+function _makePartialPost(parsed) {
+  const dummy = { kind: 'null', next_off: parsed.p };
+  return {
+    partial: true,
+    baseSalary: parsed.baseSalary, baseSalary_off: parsed.baseSalary_off,
+    dueSalary:  parsed.dueSalary,  dueSalary_off:  parsed.dueSalary_off,
+    traits: parsed.traits,
+    traits_lp1_off: parsed.traits_lp1_off,
+    traits_end_off: parsed.p,
+    job: dummy, jobsLevel: [], jl_lp1_off: parsed.p, crewJob: dummy,
+  };
 }
 
 function findCompanionPostEquipment(body, slots) {
@@ -1220,8 +1503,12 @@ function findCompanionPostEquipment(body, slots) {
   const traits_p1 = rv[0]; p = rv[1];
   if (!(traits_p1 >= 0 && traits_p1 <= 30)) return null;
   const traits = [];
+  const partialCtx = () => ({ baseSalary, baseSalary_off, dueSalary, dueSalary_off,
+                              traits, traits_lp1_off, p });
   for (let i = 0; i < Math.max(0, traits_p1 - 1); i++) {
-    const t = _parseTraitRef(body, p); if (!t) return null;
+    const t = _parseTraitRef(body, p);
+    if (!t) return _makePartialPost(partialCtx());
+    t.start_off = p;
     traits.push(t); p = t.next_off;
   }
   const traits_end_off = p;
@@ -1300,6 +1587,7 @@ function _tryParseWanted(body, clidOff) {
     p += body[p] >= 0x80 ? 5 : 1;
   }
   if (p + 4 > body.length) return null;
+  const delay_off = p;
   const delay = view.getFloat32(p, true); p += 4;
   let rv = tryReadVarint(body, p); if (!rv) return null;
   const reasons_p1 = rv[0]; p = rv[1];
@@ -1330,14 +1618,21 @@ function _tryParseWanted(body, clidOff) {
   const current_off = p;
   const current = view.getFloat32(p, true); p += 4;
   if (!_f32sane(current)) return null;
+  const active_off = p;
   const active = body[p++]; if (active !== 0 && active !== 1) return null;
+  const maxReached_off = p;
   const maxR   = body[p++]; if (maxR   !== 0 && maxR   !== 1) return null;
+  const currentHeretic_off = p;
   const currentHeretic   = view.getFloat32(p, true); p += 4; if (!_f32sane(currentHeretic))   return null;
+  const usedStolenItems_off = p;
   const usedStolenItems  = view.getFloat32(p, true); p += 4; if (!_f32sane(usedStolenItems))  return null;
-  return { clid_off: clidOff, current_off, current,
-           active: !!active, maxReached: !!maxR,
-           currentHeretic, usedStolenItems,
-           delay, recentlySeenPlaces: places };
+  return { clid_off: clidOff,
+           current_off, current,
+           active_off, active: !!active,
+           maxReached_off, maxReached: !!maxR,
+           currentHeretic_off, currentHeretic,
+           usedStolenItems_off, usedStolenItems,
+           delay_off, delay, recentlySeenPlaces: places };
 }
 
 function findWanted(body) {
@@ -1351,6 +1646,27 @@ function findWanted(body) {
 function patchWantedSuspicion(body, info, newVal) {
   new DataView(body.buffer, body.byteOffset, body.byteLength)
     .setFloat32(info.current_off, +newVal, true);
+  return { ok: true };
+}
+
+// Per-field setters for the rest of the Wanted struct. All fields are
+// fixed-width (F32 or PBool) so the writes are in-place — no byte shifts.
+const WANTED_FIELDS = [
+  { key: 'delay',            label: 'Delay',             kind: 'f32',  off: 'delay_off' },
+  { key: 'active',           label: 'Active',            kind: 'bool', off: 'active_off' },
+  { key: 'maxReached',       label: 'Max reached',       kind: 'bool', off: 'maxReached_off' },
+  { key: 'currentHeretic',   label: 'Heretic',           kind: 'f32',  off: 'currentHeretic_off' },
+  { key: 'usedStolenItems',  label: 'Used stolen items', kind: 'f32',  off: 'usedStolenItems_off' },
+];
+function patchWantedField(body, info, key, newVal) {
+  const spec = WANTED_FIELDS.find(f => f.key === key);
+  if (!spec) return { ok: false, reason: `unknown wanted field ${key}` };
+  const off = info[spec.off];
+  if (spec.kind === 'f32') {
+    new DataView(body.buffer, body.byteOffset, body.byteLength).setFloat32(off, +newVal, true);
+  } else {                                          // bool
+    body[off] = newVal ? 1 : 0;
+  }
   return { ok: true };
 }
 
@@ -1472,13 +1788,23 @@ async function applyDesiredState(state, desired) {
     r.ok ? ok(`${RESOURCE_LABEL[name] || name}: ${cur.cacheVal} → ${val}`) : err(r.reason);
   }
 
-  // 2. Wanted.suspicion (in-place f32).
-  if (desired.suspicion != null) {
+  // 2. Wanted fields (all in-place, fixed-width — no byte shifts).
+  if (desired.suspicion != null || (desired.wanted && Object.keys(desired.wanted).length)) {
     const w = findWanted(body);
     if (!w) err('Wanted not located in save');
-    else if (w.current !== desired.suspicion) {
-      patchWantedSuspicion(body, w, desired.suspicion);
-      ok(`Wanted.current: ${w.current} → ${desired.suspicion}`);
+    else {
+      if (desired.suspicion != null && w.current !== desired.suspicion) {
+        patchWantedSuspicion(body, w, desired.suspicion);
+        ok(`Wanted.current: ${w.current} → ${desired.suspicion}`);
+      }
+      for (const spec of WANTED_FIELDS) {
+        if (!desired.wanted || !(spec.key in desired.wanted)) continue;
+        const newVal = desired.wanted[spec.key];
+        const cur = w[spec.key];
+        if (cur === newVal) continue;
+        const r = patchWantedField(body, w, spec.key, newVal);
+        r.ok ? ok(`Wanted.${spec.key}: ${cur} → ${newVal}`) : err(r.reason);
+      }
     }
   }
 
@@ -1512,8 +1838,10 @@ async function applyDesiredState(state, desired) {
     }
 
     // 4a'. Reset build (in-game respec) — refund + zero counters + wipe
-    //      upgrades/skills. Byte-shifts the upgrades section. If --class
-    //      was also given, additionally clear every equipment slot.
+    //      upgrades/skills. Byte-shifts the upgrades section. Also reverts
+    //      the class to its weapon-group base, mirroring the Brotherhood
+    //      respec. An explicit class change wins instead, and then every
+    //      equipment slot is cleared.
     if (cp.resetBuild) {
       if (comp.upgrades_lp1_off == null) {
         err(`${cp.name}: upgrades not located; --reset-build refused`);
@@ -1539,6 +1867,15 @@ async function applyDesiredState(state, desired) {
             ok(`${cp.name}.unequip: cleared ${r2.cleared.length} slot(s) (${r2.cleared.join(', ')})`);
           comp = relocate(cp.name);
           if (!comp) { err(`${cp.name}: lost after equipment-clear`); continue; }
+        } else {
+          const base = _BASE_CLASS.get(comp.kind);
+          if (base != null && base !== comp.kind) {
+            const oldKind = comp.kind;
+            body = rewriteClass(body, comp, base);
+            ok(`${cp.name}.class: '${oldKind}' → '${base}' (revert to base class)`);
+            comp = relocate(cp.name);
+            if (!comp) { err(`${cp.name}: lost after base-class revert`); continue; }
+          }
         }
       }
     }
@@ -1610,12 +1947,43 @@ async function applyDesiredState(state, desired) {
       }
       const newUid = findMaxObservedUid(body) + 1;
       const blob = encodeTraitRef(newUid, tn);
-      body = spliceBytes(body, post.traits_end_off, post.traits_end_off, blob);
+      // Insert before any embedded-unit (Relationship) trait so that trait
+      // stays last — _skipNewUnit relies on job/jobsLevel/crewJob following
+      // the embedded Unit immediately. Otherwise append at array end.
+      const embedded = post.traits.find(t => t.hasEmbeddedUnit && t.start_off != null);
+      const insAt = embedded ? embedded.start_off : post.traits_end_off;
+      body = spliceBytes(body, insAt, insAt, blob);
       for (let i = 0; i < newLen.length; i++) body[post.traits_lp1_off + i] = newLen[i];
       ok(`${cp.name}.trait[${tn}]: added (${blob.length}B, uid=${newUid})`);
       comp = relocate(cp.name); if (!comp) break;
       const sl = findCompanionEquipment(body, comp);
       post = sl.length ? findCompanionPostEquipment(body, sl) : null;
+    }
+
+    // 4f'. Equipment kind swaps — variable-width PString splice. Apply in
+    //      reverse slot order (later slots first) so earlier kind_off
+    //      offsets stay valid within this companion. Re-enumerate after
+    //      all slots are done so subsequent edits see fresh offsets.
+    if (cp.equipKinds && Object.keys(cp.equipKinds).length) {
+      const fresh = findCompanionEquipment(body, comp);
+      const ordered = fresh
+        .map((s, i) => ({ s, idx: i }))
+        .filter(({ s }) => s && s.kind === 'new' && cp.equipKinds[s.slot] != null
+                          && cp.equipKinds[s.slot] !== s.item_kind)
+        .sort((a, b) => b.idx - a.idx);
+      for (const { s } of ordered) {
+        const newKind = cp.equipKinds[s.slot];
+        const oldKind = s.item_kind;
+        if (s.kind_off == null) {
+          err(`${cp.name}.${s.slot}: kind offsets missing`); continue;
+        }
+        body = spliceBytes(body, s.kind_off, s.kind_end_off, encodeString(newKind));
+        ok(`${cp.name}.${s.slot}.kind: '${oldKind}' → '${newKind}'`);
+      }
+      if (ordered.length) {
+        comp = relocate(cp.name);
+        if (!comp) { err(`${cp.name}: lost after equipment kind swap`); continue; }
+      }
     }
 
     // 4f. Equipment + profession (in-place).
@@ -1693,6 +2061,16 @@ async function roundTripVerify(state, body, desired) {
     check(w && Math.abs(w.current - desired.suspicion) < 1e-4,
           `Wanted.current: ${w?.current}`);
   }
+  if (desired.wanted) {
+    const w = findWanted(re.body);
+    for (const spec of WANTED_FIELDS) {
+      if (!(spec.key in desired.wanted)) continue;
+      const want = desired.wanted[spec.key];
+      const got  = w?.[spec.key];
+      const okV  = spec.kind === 'f32' ? (Math.abs((got ?? NaN) - want) < 1e-4) : got === want;
+      check(okV, `Wanted.${spec.key}: ${got}${okV ? '' : ` (expected ${want})`}`);
+    }
+  }
 
   for (const { path, field, val } of desired.pathPatches || []) {
     const prog = findProgress(re.body);
@@ -1732,9 +2110,15 @@ async function roundTripVerify(state, body, desired) {
       }
       if (cp.gearLevel != null || cp.gearQuality != null
           || (cp.professions || []).length
-          || (cp.traitAdd || []).length || (cp.traitRemove || []).length) {
+          || (cp.traitAdd || []).length || (cp.traitRemove || []).length
+          || (cp.equipKinds && Object.keys(cp.equipKinds).length)) {
         const sl = findCompanionEquipment(re.body, rt);
         const post = sl.length ? findCompanionPostEquipment(re.body, sl) : null;
+        for (const [slotName, newKind] of Object.entries(cp.equipKinds || {})) {
+          const s = sl.find(x => x?.slot === slotName);
+          check(s?.kind === 'new' && s.item_kind === newKind,
+                `${cp.name}.${slotName}.kind: ${s?.item_kind ?? '(missing)'}`);
+        }
         if (cp.gearLevel != null) for (const s of sl) {
           if (s?.kind === 'new' && s.level_off != null)
             check(s.level === cp.gearLevel, `${cp.name}.${s.slot}.level: ${s.level}`);
@@ -1805,6 +2189,9 @@ class WtCompanion extends HTMLElement {
     if (c.upgrades_lp1_off == null) {
       resetLabel.title = 'upgrades anchor not located — reset disabled';
       resetLabel.style.opacity = '0.4';
+    } else {
+      resetLabel.title = 'in-game respec: refund aptitude, wipe upgrades & '
+        + 'skills, and revert class to its weapon-group base';
     }
     head.push(resetLabel);
     this.appendChild(el('div', { class: 'head' }, ...head));
@@ -1894,16 +2281,39 @@ class WtCompanion extends HTMLElement {
       }
     }
 
-    // ---- Equipment (level + quality per equipped slot)
+    // ---- Equipment (kind + level + quality per equipped slot)
     if (this._slots && this._slots.some(s => s?.kind === 'new')) {
       this.appendChild(el('h3', { text: 'Equipment' }));
       for (const s of this._slots) {
         if (!s || s.kind !== 'new') continue;
         const lvlId  = `c${c.idx}-${s.slot}-level`;
         const qltyId = `c${c.idx}-${s.slot}-quality`;
+        const kindId = `c${c.idx}-${s.slot}-kind`;
+        // Item-kind selector if we have a curated list for this slot's
+        // subclass/prefix; otherwise fall back to the read-only label so
+        // we never offer an unsafe swap (e.g. Tool/BrewBarrel).
+        const opts = itemOptionsForSlot(s.slot, s.subclass, s.item_kind);
+        let kindCell;
+        if (opts) {
+          const sel = el('select', { id: kindId,
+            data: { orig: s.item_kind, slot: s.slot, kind: 'comp-equip-kind' } });
+          const seen = new Set();
+          const addOpt = (v, selected) => {
+            if (seen.has(v)) return;
+            seen.add(v);
+            const o = el('option', { value: v, text: v });
+            if (selected) o.selected = true;
+            sel.appendChild(o);
+          };
+          addOpt(s.item_kind, true);
+          for (const v of opts) addOpt(v, false);
+          kindCell = sel;
+        } else {
+          kindCell = el('span', { class: 'item-kind', text: s.item_kind });
+        }
         this.appendChild(el('div', { class: 'equip-row' },
           el('label', { text: s.slot }),
-          el('span',  { class: 'item-kind', text: s.item_kind }),
+          kindCell,
           s.level_off != null
             ? el('input', { type: 'number', id: lvlId, value: s.level, min: 0, max: 127, title: 'level',
                 data: { orig: String(s.level), slot: s.slot, field: 'level', kind: 'comp-equip' } })
@@ -1912,6 +2322,17 @@ class WtCompanion extends HTMLElement {
             ? el('input', { type: 'number', id: qltyId, value: s.quality, min: 0, max: 4, title: 'quality',
                 data: { orig: String(s.quality), slot: s.slot, field: 'quality', kind: 'comp-equip' } })
             : el('span', { class: 'hint', text: '—' }),
+        ));
+      }
+      // Slots that exist but are empty — show as disabled rows so users see
+      // what's there without us having to handle item-insertion bytes.
+      for (const s of this._slots) {
+        if (!s || s.kind === 'new') continue;
+        this.appendChild(el('div', { class: 'equip-row' },
+          el('label', { text: s.slot }),
+          el('span', { class: 'item-kind empty', text: s.kind === 'null' ? '(empty)' : `(ref #${s.uid})` }),
+          el('span', { class: 'hint', text: '—' }),
+          el('span', { class: 'hint', text: '—' }),
         ));
       }
       // Quick fill: apply same value to every editable level / quality
@@ -1935,6 +2356,11 @@ class WtCompanion extends HTMLElement {
 
     // ---- Profession (trait.level + jobsLevel[name])
     if (this._post) {
+      const partial = !!this._post.partial;
+      if (partial) {
+        this.appendChild(el('div', { class: 'stats-warn',
+          text: 'Traits array contains a Relationship trait that inlines another companion (unparseable). Showing parsed-so-far data — trait add/remove and jobsLevel edits are disabled. Trait-level edits remain safe.' }));
+      }
       const traitByName = Object.fromEntries(
         this._post.traits.filter(t => t.kind === 'new').map(t => [t.trait_kind, t]));
       const jlByName    = Object.fromEntries(this._post.jobsLevel.map(j => [j.job, j]));
@@ -1964,34 +2390,58 @@ class WtCompanion extends HTMLElement {
       this.appendChild(el('h3', { text: 'Traits' }));
       const list = el('div', { class: 'trait-list', data: { kind: 'trait-list' } });
       // Existing traits — each gets an x button to mark for removal.
+      // A trait that inlines another companion (Relationship) is read-only:
+      // removing it would byte-delete the embedded Unit and corrupt the save.
       for (const t of this._post.traits) {
         if (t.kind !== 'new') continue;
-        list.appendChild(this._traitChip(t.trait_kind, 'existing'));
+        list.appendChild(this._traitChip(t.trait_kind, 'existing', partial || !!t.hasEmbeddedUnit));
       }
       this.appendChild(list);
-      const newInput = el('input', { type: 'text', placeholder: 'TraitName',
-        onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); addBtn.click(); } } });
+      if (partial) return;
+      // Trait selector — curated dropdown filtered to traits not already on
+      // this companion (or pending removal). Picking + clicking 'add trait'
+      // appends a chip; the option then disappears from the list.
+      const presentNames = new Set(
+        this._post.traits.filter(t => t.kind === 'new').map(t => t.trait_kind));
+      const selectId = `c${c.idx}-trait-select`;
+      const sel = el('select', { id: selectId });
+      const placeholder = el('option', { value: '', text: '— choose trait —' });
+      placeholder.disabled = true; placeholder.selected = true;
+      sel.appendChild(placeholder);
+      for (const [groupName, names] of TRAIT_OPTIONS) {
+        const og = el('optgroup', { label: groupName });
+        let any = false;
+        for (const name of names) {
+          if (presentNames.has(name)) continue;
+          og.appendChild(el('option', { value: name, text: name }));
+          any = true;
+        }
+        if (any) sel.appendChild(og);
+      }
       const addBtn = el('button', { class: 'small', text: 'add trait',
         onclick: () => {
-          const v = newInput.value.trim();
+          const v = sel.value;
           if (!v) return;
-          if (list.querySelector(`.trait-chip[data-name="${CSS.escape(v)}"]:not(.remove)`)) {
-            newInput.classList.add('invalid'); return;
-          }
+          if (list.querySelector(`.trait-chip[data-name="${CSS.escape(v)}"]:not(.remove)`)) return;
           list.appendChild(this._traitChip(v, 'add'));
-          newInput.value = '';
-          newInput.classList.remove('invalid');
+          // Remove the picked option so it can't be added twice.
+          const opt = sel.querySelector(`option[value="${CSS.escape(v)}"]`);
+          opt?.remove();
+          sel.value = '';
           this.dispatchEvent(new Event('input', { bubbles: true }));
         } });
-      this.appendChild(el('div', { class: 'trait-add-row' }, newInput, addBtn));
+      this.appendChild(el('div', { class: 'trait-add-row' }, sel, addBtn));
     }
   }
 
   // Build one chip. `mode`: 'existing' (toggleable to remove), 'add' (new), 'remove' (toggled-off existing).
-  _traitChip(name, mode) {
+  // `readonly` hides the × button — used when the trait array is only partially parsed
+  // and byte-shifting edits would corrupt the save.
+  _traitChip(name, mode, readonly = false) {
     const chip = el('span', { class: `trait-chip ${mode === 'existing' ? '' : mode}`,
       data: { name, mode } });
     chip.appendChild(document.createTextNode(name));
+    if (readonly) return chip;
     const btn = el('button', { type: 'button', text: '×',
       title: mode === 'add' ? 'cancel add' :
              mode === 'remove' ? 'cancel remove' : 'remove' });
@@ -2053,6 +2503,14 @@ class WtCompanion extends HTMLElement {
     }
     if (equipBy.level.size === 1)   { out.gearLevel   = [...equipBy.level][0];   any = true; }
     if (equipBy.quality.size === 1) { out.gearQuality = [...equipBy.quality][0]; any = true; }
+
+    // Equipment kind swaps (per slot — byte-shift edits).
+    const equipKinds = {};
+    for (const sel of this.querySelectorAll('select[data-kind="comp-equip-kind"]')) {
+      if (sel.value && sel.value !== sel.dataset.orig)
+        equipKinds[sel.dataset.slot] = sel.value;
+    }
+    if (Object.keys(equipKinds).length) { out.equipKinds = equipKinds; any = true; }
 
     // Profession: collect changed entries.
     const professions = [];
@@ -2193,17 +2651,33 @@ class WartalesEditor extends HTMLElement {
         body));
     }
 
-    // ---- Wanted (Suspicion)
+    // ---- Wanted (all fields)
     if (p.wanted) {
       const w = p.wanted;
-      const id = 'wanted-current';
-      const body = el('div', { class: 'section-body' },
-        el('div', { class: 'field' },
-          el('label', { for: id, text: 'Suspicion (current)' }),
-          el('input', { type: 'number', id, value: w.current, step: 'any',
-            data: { kind: 'wanted', orig: String(w.current) } }),
-          el('span', { class: 'hint',
-            text: `active=${w.active} maxReached=${w.maxReached} heretic=${w.currentHeretic} stolen=${w.usedStolenItems}` })));
+      const body = el('div', { class: 'section-body' });
+      const curId = 'wanted-current';
+      body.appendChild(el('div', { class: 'field' },
+        el('label', { for: curId, text: 'Suspicion (current)' }),
+        el('input', { type: 'number', id: curId, value: w.current, step: 'any',
+          data: { kind: 'wanted', orig: String(w.current) } }),
+        el('span', { class: 'hint', text: 'F32' })));
+      for (const spec of WANTED_FIELDS) {
+        const id = `wanted-${spec.key}`;
+        if (spec.kind === 'bool') {
+          const cb = el('input', { type: 'checkbox', id,
+            data: { kind: 'wanted-field', field: spec.key, type: 'bool', orig: w[spec.key] ? '1' : '0' } });
+          cb.checked = w[spec.key];
+          body.appendChild(el('div', { class: 'field' },
+            el('label', { for: id, text: spec.label }), cb,
+            el('span', { class: 'hint', text: 'bool' })));
+        } else {
+          body.appendChild(el('div', { class: 'field' },
+            el('label', { for: id, text: spec.label }),
+            el('input', { type: 'number', id, value: w[spec.key], step: 'any',
+              data: { kind: 'wanted-field', field: spec.key, type: 'f32', orig: String(w[spec.key]) } }),
+            el('span', { class: 'hint', text: 'F32' })));
+        }
+      }
       children.push(el('section', { class: 'panel' },
         el('h2', { class: 'toggle-section', text: 'Wanted',
           onclick: e => e.target.closest('.panel').classList.toggle('collapsed') }),
@@ -2309,7 +2783,7 @@ class WartalesEditor extends HTMLElement {
 
   resetEdits() {
     for (const inp of this.querySelectorAll('input[data-orig]')) {
-      if (inp.type === 'checkbox') inp.checked = false;
+      if (inp.type === 'checkbox') inp.checked = inp.dataset.orig === '1' || inp.dataset.orig === 'true';
       else inp.value = inp.dataset.orig;
       inp.classList.remove('changed', 'invalid');
     }
@@ -2332,7 +2806,8 @@ class WartalesEditor extends HTMLElement {
     for (const inp of this.querySelectorAll('input[data-orig]')) {
       let changed;
       if (inp.type === 'checkbox') {
-        changed = inp.checked;          // orig is always unchecked
+        const origChecked = inp.dataset.orig === '1' || inp.dataset.orig === 'true';
+        changed = inp.checked !== origChecked;
       } else if (inp.type === 'text') {
         changed = inp.value !== inp.dataset.orig;
         const bad = changed && !inp.value.trim();
@@ -2365,7 +2840,7 @@ class WartalesEditor extends HTMLElement {
 
   collectDesired() {
     const d = { resources: {}, companions: [], inventory: [],
-                suspicion: null, pathPatches: [] };
+                suspicion: null, wanted: {}, pathPatches: [] };
     for (const inp of this.querySelectorAll('input[data-kind="resource"]')) {
       const v = parseInt(inp.value, 10);
       if (Number.isFinite(v) && v !== +inp.dataset.orig) d.resources[inp.dataset.name] = v;
@@ -2373,6 +2848,16 @@ class WartalesEditor extends HTMLElement {
     const wInp = this.querySelector('input[data-kind="wanted"]');
     if (wInp && Number(wInp.value) !== Number(wInp.dataset.orig))
       d.suspicion = parseFloat(wInp.value);
+    for (const inp of this.querySelectorAll('input[data-kind="wanted-field"]')) {
+      if (inp.dataset.type === 'bool') {
+        const origChecked = inp.dataset.orig === '1';
+        if (inp.checked !== origChecked) d.wanted[inp.dataset.field] = inp.checked;
+      } else {
+        const v = parseFloat(inp.value);
+        if (Number.isFinite(v) && v !== parseFloat(inp.dataset.orig))
+          d.wanted[inp.dataset.field] = v;
+      }
+    }
     for (const inp of this.querySelectorAll('input[data-kind="path-field"]')) {
       const v = parseInt(inp.value, 10);
       if (Number.isFinite(v) && v !== +inp.dataset.orig)
@@ -2397,6 +2882,7 @@ class WartalesEditor extends HTMLElement {
     const total = Object.keys(desired.resources).length
       + desired.companions.length + desired.inventory.length
       + (desired.suspicion != null ? 1 : 0)
+      + Object.keys(desired.wanted || {}).length
       + desired.pathPatches.length;
     if (!total) {
       this.renderResult({ allOk: true, log: [], errors: [], lines: [], skip: true });
