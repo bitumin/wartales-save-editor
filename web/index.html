@@ -162,10 +162,15 @@
   wt-companion .extra-ups { color: var(--text-faint); font-size: 12px; margin-top: 10px; font-family: ui-monospace, monospace; }
   wt-companion .stats-warn { color: var(--warn); font-size: 12px; margin-top: 6px; font-style: italic; }
   wt-companion .prisoner-badge { background: var(--accent-bright); color: #000; font-weight: 600; }
-  wt-companion .flags-section { margin: 6px 0 20px; }
+  wt-companion .flags-section { margin: 6px 0 12px; }
   wt-companion .flags-label {
     color: var(--text-dim); font-size: 12px; font-family: ui-monospace, monospace;
   }
+  wt-companion .pers-row {
+    display: flex; align-items: center; gap: 8px; margin: 0 0 18px;
+    font-family: ui-monospace, monospace; font-size: 12px;
+  }
+  wt-companion .pers-label { color: var(--text-dim); }
   wt-companion .flags-grid {
     display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 6px 0 0;
   }
@@ -1141,7 +1146,67 @@ function enumerateCompanions(body) {
     out.push(block);
   }
   out.forEach((c, i) => c.idx = i + 1);
+  // personality (second pass — needs every companion's CLID offset to bound
+  // the search window).
+  const clids = out.map(c => c.name_off - 3).sort((a, b) => a - b);
+  for (const c of out) {
+    const pinfo = findCompanionPersonality(body, c, clids);
+    c.personality = pinfo ? pinfo.value : null;
+    c.personality_off = pinfo ? pinfo.off : null;
+  }
   return out;
+}
+
+// --- st.Unit.personality ----------------------------------------------
+// `personality` is a String on st.Unit, one of PERSONALITY_VALUES (or empty
+// for units that never had one). It sits past `crewJob` (after counterMap/
+// title/owner), so we anchor at crewJob.next_off and take the first
+// length-prefixed personality string in the unit's body — counter/skill/
+// trait names never start with 'Pers', so the first hit is the field.
+const PERSONALITY_VALUES = ['PersOptimist', 'PersPragmatic', 'PersCompassionate',
+  'PersAggressive', 'PersDefault', 'PersAnimal', 'PersLycan'];
+const _PERS_PATTERNS = PERSONALITY_VALUES.map(pv => {
+  const b = new TextEncoder().encode(pv);
+  const pat = new Uint8Array(b.length + 1);
+  pat[0] = b.length + 1; pat.set(b, 1);
+  return { value: pv, pat };
+});
+const _PERS_WINDOW = 6000;
+
+function _indexOfBytes(hay, needle, from, to) {
+  outer: for (let i = from; i <= to - needle.length; i++) {
+    for (let j = 0; j < needle.length; j++)
+      if (hay[i + j] !== needle[j]) continue outer;
+    return i;
+  }
+  return -1;
+}
+
+function findCompanionPersonality(body, comp, clids) {
+  const slots = findCompanionEquipment(body, comp);
+  if (!slots.length || slots[slots.length - 1] == null) return null;
+  const post = findCompanionPostEquipment(body, slots);
+  if (!post || post.partial) return null;
+  const start = post.crewJob.next_off;
+  let end = Math.min(start + _PERS_WINDOW, body.length);
+  for (const c of clids) if (c > start) { end = Math.min(end, c); break; }
+  let best = null;
+  for (const { value, pat } of _PERS_PATTERNS) {
+    const i = _indexOfBytes(body, pat, start, end);
+    if (i >= 0 && (best === null || i < best.off)) best = { off: i, value };
+  }
+  return best;
+}
+
+function setUnitPersonality(body, comp, newValue) {
+  if (!PERSONALITY_VALUES.includes(newValue))
+    throw new Error(`unknown personality '${newValue}'`);
+  if (comp.personality_off == null)
+    throw new Error(`${comp.name}: no personality set — can't change (adding not supported)`);
+  const oldBlob = encodeString(comp.personality);
+  const newBlob = encodeString(newValue);
+  return spliceBytes(body, comp.personality_off,
+                     comp.personality_off + oldBlob.length, newBlob);
 }
 
 // --- st.Unit flag editor ----------------------------------------------
@@ -2157,6 +2222,16 @@ async function applyDesiredState(state, desired) {
         comp = relocate(cp.name);
       } catch (e) { err(`${cp.name}: ${e.message}`); }
     }
+
+    // 4f-2. Personality (byte-shift — the personality String may change width).
+    if (cp.personality != null && cp.personality !== comp.personality) {
+      try {
+        const oldP = comp.personality;
+        body = setUnitPersonality(body, comp, cp.personality);
+        ok(`${cp.name}.personality: ${oldP} → ${cp.personality}`);
+        comp = relocate(cp.name);
+      } catch (e) { err(`${cp.name}: ${e.message}`); }
+    }
   }
 
   // 4g. Roster removals — after every per-companion edit, since each
@@ -2238,6 +2313,10 @@ async function roundTripVerify(state, body, desired) {
         check(rt.flags === cp.flags,
               `${cp.name}.flags: 0x${(rt.flags >>> 0).toString(16)}`
               + (rt.flags === cp.flags ? '' : ` (expected 0x${(cp.flags >>> 0).toString(16)})`));
+      if (cp.personality != null)
+        check(rt.personality === cp.personality,
+              `${cp.name}.personality: ${rt.personality}`
+              + (rt.personality === cp.personality ? '' : ` (expected ${cp.personality})`));
       if (cp.class != null)
         check(rt.kind === cp.class, `${cp.name}.class: '${rt.kind}'`);
       if (cp.resetBuild) {
@@ -2386,6 +2465,24 @@ class WtCompanion extends HTMLElement {
         el('div', { class: 'flags-label',
           text: `unit flags  (0x${(c.flags >>> 0).toString(16)})` }),
         grid));
+    }
+
+    // ---- Personality (st.Unit.personality). Change-only: editable for
+    //      companions that already have one; shown as "(not set)" and
+    //      disabled for those that don't (adding one isn't supported).
+    {
+      const persSel = el('select',
+        { data: { kind: 'comp-personality', orig: c.personality || '' } });
+      if (c.personality == null) {
+        persSel.appendChild(el('option', { value: '', text: '(not set)' }));
+        persSel.disabled = true;
+      } else {
+        for (const pv of PERSONALITY_VALUES)
+          persSel.appendChild(el('option', { value: pv, text: pv }));
+        persSel.value = c.personality;
+      }
+      this.appendChild(el('div', { class: 'pers-row' },
+        el('span', { class: 'pers-label', text: 'personality' }), persSel));
     }
 
     // ---- Class + int fields + rank
@@ -2729,6 +2826,13 @@ class WtCompanion extends HTMLElement {
       let mask = 0;
       for (const cb of flagCbs) if (cb.checked) mask |= (1 << +cb.dataset.bit);
       if (mask !== (c.flags >>> 0)) { out.flags = mask; any = true; }
+    }
+
+    // Personality — change only (the select is disabled when there's none).
+    const persSel = this.querySelector('select[data-kind="comp-personality"]');
+    if (persSel && !persSel.disabled && persSel.value
+        && persSel.value !== persSel.dataset.orig) {
+      out.personality = persSel.value; any = true;
     }
 
     const rmCb = this.querySelector('input[data-kind="comp-remove"]');

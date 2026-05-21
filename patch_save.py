@@ -932,6 +932,13 @@ def enumerate_companions(body: bytes):
         out.append(block)
     for i, c in enumerate(out, start=1):
         c['idx'] = i
+    # personality (second pass — find_companion_personality needs every
+    # companion's CLID offset to bound its search window).
+    clids = sorted(c['name_off'] - 3 for c in out)
+    for c in out:
+        pinfo = find_companion_personality(body, c, clids)
+        c['personality'] = pinfo['value'] if pinfo else None
+        c['personality_off'] = pinfo['off'] if pinfo else None
     return out
 
 # --- prisoner / companion flag toggle -----------------------------------
@@ -1775,6 +1782,65 @@ def find_companion_post_equipment(body, comp, slots):
         'end_off': p,
     }
 
+# --- st.Unit.personality ----------------------------------------------
+# `personality` is a String field on st.Unit, one of PERSONALITY_VALUES (or
+# empty for units that never had one — typically plain tavern-hired mercs;
+# it tends to be populated for NPC-origin units). It sits past `crewJob`,
+# after the counterMap/title/owner — a region we don't parse field-by-field
+# — so we anchor at crewJob.next_off and take the FIRST length-prefixed
+# personality string within the unit's body. Counter/skill/trait names
+# never start with 'Pers', so the first hit is the field.
+PERSONALITY_VALUES = ['PersOptimist', 'PersPragmatic', 'PersCompassionate',
+                      'PersAggressive', 'PersDefault', 'PersAnimal', 'PersLycan']
+_PERS_PATTERNS = {pv: bytes([len(pv) + 1]) + pv.encode() for pv in PERSONALITY_VALUES}
+_PERS_WINDOW = 6000
+
+def find_companion_personality(body, comp, clids):
+    """Locate a unit's `personality` String. Returns {'off','value'} or None.
+
+    `clids` is the sorted list of every companion's Unit-CLID offset; the
+    search window is capped at the next companion that starts after this
+    unit's crewJob, so a personality-less unit can't false-match a later
+    unit's personality string."""
+    slots = find_companion_equipment(bytes(body), comp)
+    if not slots or slots[-1] is None:
+        return None
+    post = find_companion_post_equipment(bytes(body), comp, slots)
+    if post is None or post.get('partial'):
+        return None
+    start = post['crewJob']['next_off']
+    end = min(start + _PERS_WINDOW, len(body))
+    end = min(end, min((c for c in clids if c > start), default=end))
+    seg = bytes(body[start:end])
+    best = None
+    for pv, pat in _PERS_PATTERNS.items():
+        i = seg.find(pat)
+        if i >= 0 and (best is None or i < best[0]):
+            best = (i, pv)
+    if best is None:
+        return None
+    return {'off': start + best[0], 'value': best[1]}
+
+def set_unit_personality(body: bytearray, comp: dict, new_value: str) -> int:
+    """Change a unit's `personality` to `new_value`. Only units that already
+    HAVE a personality can be changed — adding one to a blank unit isn't
+    supported. Splices the String (width may change); returns the byte
+    delta — callers re-enumerate afterwards."""
+    if new_value not in PERSONALITY_VALUES:
+        sys.exit(f"--personality: unknown value {new_value!r}. "
+                 f"Valid: {', '.join(PERSONALITY_VALUES)}")
+    if comp.get('personality_off') is None:
+        sys.exit(f"--personality {comp['name']!r}: this unit has no personality "
+                 f"set, so it can't be changed (adding one isn't supported).")
+    off = comp['personality_off']
+    old = comp['personality']
+    old_blob = encode_string(old)
+    new_blob = encode_string(new_value)
+    body[off:off + len(old_blob)] = new_blob
+    print(f"  {comp['name']:>12}.personality : {old} → {new_value}  "
+          f"(delta {len(new_blob) - len(old_blob):+d}B)")
+    return len(new_blob) - len(old_blob)
+
 def patch_equipment_int(body, slot, field, new_val):
     """In-place edit of a slot's `level` or `quality`. Refuses if the new
     value would change varint width."""
@@ -2247,7 +2313,8 @@ _GLOBAL_FLAGS_WITH_VALUE = (
        '--active', '--max-reached'}
     | {'--free-prisoner', '--make-prisoner', '--remove-companion'}
 )
-_GLOBAL_FLAGS_WITH_2_VALUES = {'--item', '--path-xp', '--path-level'}
+_GLOBAL_FLAGS_WITH_2_VALUES = {'--item', '--path-xp', '--path-level',
+                               '--personality'}
 _GLOBAL_FLAGS_WITH_3_VALUES = {'--unit-flag'}
 _COMPANION_FLAGS_WITH_VALUE = {
     '--companion', '--xp', '--aptitude', '--level',
@@ -2440,6 +2507,12 @@ def main():
                         'name (Prisoner, PlayerUnit, Dead, Recruitable, '
                         'WasCaptured, FixedClass, ...); the third arg is 1 to '
                         'set or 0 to clear. Repeat for multiple flags.')
+    p.add_argument('--personality', dest='personality', action='append', nargs=2,
+                   metavar=('NAME_OR_INDEX', 'VALUE'),
+                   help='change a unit\'s personality (' +
+                        ', '.join(PERSONALITY_VALUES) + '). Only units that '
+                        'already have a personality can be changed — adding '
+                        'one to a blank unit is not supported.')
     _add_companion_flags(p)   # for --help only; consumed by the sub-parser at runtime
 
     # Split sys.argv into pre-companion globals + one chunk per --companion.
@@ -2655,7 +2728,8 @@ def main():
     if (not res_patches and not parsed_groups and not inv_patches
             and not wanted_patches and not path_patches
             and not args.free_prisoner and not args.make_prisoner
-            and not args.remove_companion and not args.unit_flag):
+            and not args.remove_companion and not args.unit_flag
+            and not args.personality):
         return
 
     # Apply resource patches first (no byte shifts)
@@ -2982,6 +3056,12 @@ def main():
         print(f"\nUnit-flag {comp['name']!r} {match}={'on' if on else 'off'}:")
         set_unit_flags(body_ba, comp, new)
         flag_results.append((comp['name'], match, on))
+    personality_results = []   # [(name, value), ...]
+    for ident, value in (args.personality or []):
+        comp = resolve_companion(enumerate_companions(bytes(body_ba)), ident)
+        print(f"\nPersonality {comp['name']!r}:")
+        set_unit_personality(body_ba, comp, value)
+        personality_results.append((comp['name'], value))
     removed_names = []
     for ident in (args.remove_companion or []):
         comp = resolve_companion(enumerate_companions(bytes(body_ba)), ident)
@@ -3152,7 +3232,7 @@ def main():
             if not ok: all_ok = False
             print(f"  Item {name} (id=0x{item_id:x}): {got}  "
                   f"{'✓' if ok else '✗ (expected '+str(expected)+')'}")
-    if prisoner_results or removed_names or flag_results:
+    if prisoner_results or removed_names or flag_results or personality_results:
         rt_comps = enumerate_companions(rt_body)
         rt_by_name = {c['name']: c for c in rt_comps}
         for name, made_prisoner in prisoner_results:
@@ -3170,6 +3250,11 @@ def main():
             if not ok: all_ok = False
             print(f"  {name}.{flag_name}: {'set' if on else 'cleared'}  "
                   f"{'✓' if ok else '✗'}")
+        for name, value in personality_results:
+            rt = rt_by_name.get(name)
+            ok = rt is not None and rt.get('personality') == value
+            if not ok: all_ok = False
+            print(f"  {name}.personality: {value}  {'✓' if ok else '✗'}")
         for name in removed_names:
             ok = name not in rt_by_name
             if not ok: all_ok = False
