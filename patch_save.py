@@ -813,6 +813,28 @@ def find_companion_block(body: bytes, name_off: int, search_limit: int = 1500):
 UNIT_RANK_NAMES = {0: 'null', 1: 'None', 2: 'Lieutenant', 3: 'Captain'}
 UNIT_RANK_VALUES = {v.lower(): k for k, v in UNIT_RANK_NAMES.items()}
 
+# --- st.Unit.flags — hxbit.EnumFlags<st.UnitFlag> -----------------------
+# Serialized as a single addInt right after the `kind` string (i.e. at
+# comp['kind_end_off']). Each bit is set iff the matching UnitFlag enum
+# constructor is present; bit index = constructor declaration index,
+# recovered from the st.UnitFlag enum in hlboot.dat.
+UNIT_FLAG_BITS = {
+    'Dead': 0, 'Prisoner': 1, 'SkinSetArmor': 2, 'SkinSetColor': 3,
+    'FixedClass': 4, 'WasStocked': 5, 'LockName': 6, 'Accompany': 7,
+    'IsReserve': 8, 'ForsakenVillageTroop': 9, '__Unused': 10,
+    'WasRenamed': 11, 'AllowInvertClass': 12, 'WasCaptured': 13,
+    'SportTeam': 14, 'UseSecondaryWeapon': 15, 'PlayerUnit': 16,
+    'HideHelmet': 17, 'HideBackpack': 18, 'Recruitable': 19,
+    'SpecialUnit': 20, 'AssignedToContextualTool': 21, 'CampReserve': 22,
+    'IsPatroller': 23,
+}
+_FLAG_PRISONER = 1 << UNIT_FLAG_BITS['Prisoner']        # 0x000002
+
+def unit_flag_names(value):
+    """Names of every UnitFlag bit set in `value`, in bit order."""
+    return [n for n, b in sorted(UNIT_FLAG_BITS.items(), key=lambda kv: kv[1])
+            if value & (1 << b)]
+
 # Player-recruitable classes — every `kind` you can find on a companion you
 # hire at the inn / recruit via events, grouped by weapon archetype. The
 # FIRST entry of each group is the base (unspecialised) class, the rest its
@@ -885,6 +907,18 @@ def enumerate_companions(body: bytes):
         block['kind_off'] = kind_off
         block['kind_end_off'] = kind_end
         block['woman'] = bool(woman)
+        # flags — EnumFlags<st.UnitFlag> addInt sits right after `kind`.
+        try:
+            fval, fnext = read_varint(body, kind_end)
+            block['flags'] = fval
+            block['flags_off'] = kind_end
+            block['flags_width'] = fnext - kind_end
+            block['is_prisoner'] = bool(fval & _FLAG_PRISONER)
+        except Exception:
+            block['flags'] = None
+            block['flags_off'] = None
+            block['flags_width'] = None
+            block['is_prisoner'] = False
         ups = find_unit_upgrades(body, name_off, block['origin_off'])
         block['upgrades_lp1_off'] = ups['upgrades_lp1_off'] if ups else None
         block['upgrades_end_off'] = ups['upgrades_end_off'] if ups else None
@@ -896,6 +930,145 @@ def enumerate_companions(body: bytes):
     for i, c in enumerate(out, start=1):
         c['idx'] = i
     return out
+
+# --- prisoner / companion flag toggle -----------------------------------
+def set_unit_flags(body: bytearray, comp: dict, new_flags: int) -> int:
+    """Rewrite a unit's `flags` bitmask (hxbit.EnumFlags<st.UnitFlag>).
+
+    Splices the `flags` addInt — width may change (a small bitmask is a
+    1-byte int; anything ≥ 0x80 forces the 5-byte form) — and returns the
+    byte delta. Callers must re-enumerate afterwards.
+    """
+    if comp.get('flags_off') is None:
+        sys.exit(f"{comp['name']!r}: flags field not located; cannot edit flags")
+    cur, off, width = comp['flags'], comp['flags_off'], comp['flags_width']
+    new_flags &= 0xFFFFFF
+    blob = encode_varint(new_flags)
+    body[off:off+width] = blob
+    added   = [n for n in unit_flag_names(new_flags & ~cur)]
+    removed = [n for n in unit_flag_names(cur & ~new_flags)]
+    chg = (('+' + ','.join(added)) if added else '') \
+        + (('  -' + ','.join(removed)) if removed else '')
+    print(f"  {comp['name']:>12}.flags : 0x{cur:06x} → 0x{new_flags:06x}  "
+          f"({chg.strip() or 'no change'})")
+    return len(blob) - width
+
+def set_unit_prisoner(body: bytearray, comp: dict, make_prisoner: bool) -> int:
+    """Convenience wrapper: set/clear ONLY the Prisoner flag.
+
+    A captured prisoner is an st.Unit with the Prisoner flag set — every
+    other flag (PlayerUnit included) is shared with normal companions and
+    left untouched. Verified against a real in-game prisoner recruit
+    (save030 prisoner 0x011002 → save031 companion 0x011200: only the
+    Prisoner bit cleared). Note combat-captured prisoners may additionally
+    carry WasCaptured / Recruitable — use set_unit_flags to edit those.
+    """
+    cur = comp['flags']
+    new = (cur | _FLAG_PRISONER) if make_prisoner else (cur & ~_FLAG_PRISONER)
+    return set_unit_flags(body, comp, new)
+
+# --- allUnits roster removal --------------------------------------------
+def _unit_uid_start(body, clid_off):
+    """Offset where a Unit element's uid addInt begins. The uid is the 1- or
+    5-byte addInt right before the 2-byte st.Unit CLID."""
+    if clid_off >= 5 and body[clid_off - 5] == 0x80:
+        return clid_off - 5
+    return clid_off - 1
+
+def find_allunits_array(body, comps=None):
+    """Locate ent.BasePlayer.allUnits — the contiguous PArray<st.Unit> that
+    holds the party (companions AND captured prisoners share it).
+
+    Returns {'count', 'total_units', 'len_off', 'len_width', 'members'} or
+    None. `members` are the comps in the array, in body order; `count` is
+    the array's declared element count and `total_units` is how many st.Unit
+    objects exist in the whole body (more than `count` ⇒ relationship-trait
+    embedded units are present).
+    """
+    if comps is None:
+        comps = enumerate_companions(body)
+    if not comps:
+        return None
+    ordered = sorted(comps, key=lambda c: c['name_off'])
+    first_clid = ordered[0]['name_off'] - 3
+    uid0 = _unit_uid_start(body, first_clid)
+    if uid0 < 1:
+        return None
+    # length prefix: addInt(count+1) immediately before the first element.
+    # For any real party (< 128 units) this is a single byte.
+    len_off = uid0 - 1
+    try:
+        lp1, after = read_varint(body, len_off)
+    except Exception:
+        return None
+    count = lp1 - 1
+    if after != uid0 or not (1 <= count <= len(ordered)):
+        return None
+    return {'count': count, 'total_units': len(ordered),
+            'len_off': len_off, 'len_width': uid0 - len_off,
+            'members': ordered[:count]}
+
+def _has_embedded_units(body) -> bool:
+    """True if any companion carries a Relationship trait whose target inlines
+    a full Unit body. When that happens a unit's Unit-CLID marker sits *inside*
+    another unit's body, so the consecutive-marker boundary logic that
+    remove_unit relies on is no longer valid."""
+    for c in enumerate_companions(body):
+        slots = find_companion_equipment(body, c)
+        post = find_companion_post_equipment(body, c, slots) if slots else None
+        if post is None or post.get('partial'):
+            return True
+        if any(t.get('has_embedded_unit') for t in post.get('traits', [])):
+            return True
+    return False
+
+def remove_unit(body: bytearray, comp: dict) -> int:
+    """Remove a unit from the allUnits roster: splice its bytes out and
+    decrement the array length prefix. Returns the (negative) byte delta.
+
+    Elements are laid back-to-back, so a non-last unit ends exactly where
+    the next unit's uid begins — an exact, safe boundary. The LAST element's
+    end can't yet be determined (the trailing Unit fields aren't parsed), so
+    removing it is refused rather than risk corrupting the save.
+
+    Refused entirely when the save has relationship traits that inline
+    another unit's body: a Unit-CLID marker then sits *inside* another unit,
+    so the consecutive-marker boundary logic would splice the wrong range.
+    """
+    arr = find_allunits_array(body)
+    if arr is None:
+        sys.exit("--remove-companion: could not locate the allUnits roster")
+    if arr['total_units'] != arr['count'] or _has_embedded_units(body):
+        sys.exit("--remove-companion: this save has relationship traits that "
+                 "inline another unit's body — roster boundaries are "
+                 "ambiguous, so removal is unsafe here and is refused. "
+                 "(Removal works in saves without inter-companion "
+                 "relationships.)")
+    members = arr['members']
+    idx = next((i for i, m in enumerate(members)
+                if m['name_off'] == comp['name_off']), None)
+    if idx is None:
+        sys.exit(f"--remove-companion {comp['name']!r}: not part of the allUnits "
+                 f"roster")
+    if arr['count'] <= 1:
+        sys.exit("--remove-companion: refusing to remove the only roster unit")
+    if idx == arr['count'] - 1:
+        sys.exit(f"--remove-companion {comp['name']!r}: this is the LAST unit in "
+                 f"the roster and its exact byte-extent can't be determined "
+                 f"safely. Remove a non-last unit instead.")
+    clid = comp['name_off'] - 3
+    start = _unit_uid_start(body, clid)
+    next_clid = members[idx + 1]['name_off'] - 3
+    end = _unit_uid_start(body, next_clid)
+    # decrement the length prefix in place (count < 128 ⇒ width unchanged).
+    body[arr['len_off']:arr['len_off'] + arr['len_width']] = encode_varint(arr['count'])
+    del body[start:end]
+    removed = end - start
+    print(f"  removed {comp['name']!r} ({comp['kind']}) — {removed} bytes, "
+          f"roster {arr['count']} → {arr['count'] - 1} units")
+    print("  ! the unit's uid may still be referenced elsewhere (UI ordering, "
+          "relationship traits) — test the save in-game.")
+    return -removed
 
 def _encode_upgrade_entry(entry):
     """Serialize a single upgrades-array entry: bitmask byte + optional addString(a)
@@ -2069,8 +2242,10 @@ _GLOBAL_FLAGS_WITH_VALUE = (
     | {f'--{flag}' for _, flag in RESOURCES}
     | {'--suspicion', '--delay', '--heretic', '--used-stolen',
        '--active', '--max-reached'}
+    | {'--free-prisoner', '--make-prisoner', '--remove-companion'}
 )
 _GLOBAL_FLAGS_WITH_2_VALUES = {'--item', '--path-xp', '--path-level'}
+_GLOBAL_FLAGS_WITH_3_VALUES = {'--unit-flag'}
 _COMPANION_FLAGS_WITH_VALUE = {
     '--companion', '--xp', '--aptitude', '--level',
     '--used-aptitude', '--used-upgrades', '--rank', '--class',
@@ -2116,6 +2291,11 @@ def _split_companion_groups(argv):
             if i + 1 < n: global_argv.append(argv[i+1])
             if i + 2 < n: global_argv.append(argv[i+2])
             i += 3; continue
+        if a in _GLOBAL_FLAGS_WITH_3_VALUES:
+            global_argv.append(a)
+            for k in (1, 2, 3):
+                if i + k < n: global_argv.append(argv[i+k])
+            i += 4; continue
         if a in _COMPANION_FLAGS_NO_VALUE:
             rest.append(a); i += 1; continue
         if a in _COMPANION_FLAGS_WITH_VALUE:
@@ -2238,6 +2418,25 @@ def main():
                    metavar=('PATH', 'N'),
                    help='set Progress.pathInfo[PATH].level to N (in-place varint). '
                         'Repeat for multiple paths.')
+    p.add_argument('--free-prisoner', dest='free_prisoner', action='append',
+                   metavar='NAME_OR_INDEX',
+                   help='convert a captured prisoner into a normal companion '
+                        '(clears the Prisoner flag, sets PlayerUnit). Repeat '
+                        'for multiple units.')
+    p.add_argument('--make-prisoner', dest='make_prisoner', action='append',
+                   metavar='NAME_OR_INDEX',
+                   help='convert a companion into a prisoner (reverse of '
+                        '--free-prisoner). Repeat for multiple units.')
+    p.add_argument('--remove-companion', dest='remove_companion', action='append',
+                   metavar='NAME_OR_INDEX',
+                   help='remove a unit from the party roster entirely. Refused '
+                        'for the last roster unit. Test the save in-game after.')
+    p.add_argument('--unit-flag', dest='unit_flag', action='append', nargs=3,
+                   metavar=('NAME_OR_INDEX', 'FLAG', '0|1'),
+                   help='set/clear one st.UnitFlag on a unit. FLAG is a flag '
+                        'name (Prisoner, PlayerUnit, Dead, Recruitable, '
+                        'WasCaptured, FixedClass, ...); the third arg is 1 to '
+                        'set or 0 to clear. Repeat for multiple flags.')
     _add_companion_flags(p)   # for --help only; consumed by the sub-parser at runtime
 
     # Split sys.argv into pre-companion globals + one chunk per --companion.
@@ -2322,7 +2521,8 @@ def main():
                 f"{e['a']}{int(e['v']):+d}" + ('*' if not e['base'] else '')
                 for e in ups)
         rank_lbl = UNIT_RANK_NAMES.get(c.get('rank', 0), f"?({c.get('rank')})")
-        print(f"  {c['idx']:>2}  {c['name']:<14} {c['kind']:<14} "
+        name_lbl = c['name'] + (' [PRISONER]' if c.get('is_prisoner') else '')
+        print(f"  {c['idx']:>2}  {name_lbl:<24} {c['kind']:<14} "
               f"{c['level']:>3} {c['ap']:>3} {c['usedAp']:>5} {c['usedUpg']:>3} "
               f"{c['xp']:>7} {rank_lbl:<10}  {upg_str}")
         # Equipment slots: render only non-null slots, with item kind
@@ -2450,7 +2650,9 @@ def main():
         path_patches.append((path_name, 'level', v))
 
     if (not res_patches and not parsed_groups and not inv_patches
-            and not wanted_patches and not path_patches):
+            and not wanted_patches and not path_patches
+            and not args.free_prisoner and not args.make_prisoner
+            and not args.remove_companion and not args.unit_flag):
         return
 
     # Apply resource patches first (no byte shifts)
@@ -2747,6 +2949,43 @@ def main():
             patch_inventory_item(body_ba, entry, new_qty)
             resolved_items.append((entry['id'], entry['name'], new_qty))
 
+    # Prisoner-flag toggles and roster removals. Done last because both shift
+    # bytes; re-enumerate before each so offsets stay valid.
+    prisoner_results = []   # [(name, made_prisoner), ...]
+    for ident in (args.free_prisoner or []):
+        comp = resolve_companion(enumerate_companions(bytes(body_ba)), ident)
+        print(f"\nFreeing prisoner {comp['name']!r}:")
+        set_unit_prisoner(body_ba, comp, make_prisoner=False)
+        prisoner_results.append((comp['name'], False))
+    for ident in (args.make_prisoner or []):
+        comp = resolve_companion(enumerate_companions(bytes(body_ba)), ident)
+        print(f"\nMaking {comp['name']!r} a prisoner:")
+        set_unit_prisoner(body_ba, comp, make_prisoner=True)
+        prisoner_results.append((comp['name'], True))
+    flag_results = []   # [(name, flag_name, on), ...]
+    for ident, flag_name, val_s in (args.unit_flag or []):
+        comp = resolve_companion(enumerate_companions(bytes(body_ba)), ident)
+        match = next((k for k in UNIT_FLAG_BITS
+                      if k.lower() == flag_name.lower()), None)
+        if match is None:
+            sys.exit(f"--unit-flag: unknown flag {flag_name!r}. Valid: "
+                     f"{', '.join(sorted(UNIT_FLAG_BITS))}")
+        if val_s not in ('0', '1'):
+            sys.exit(f"--unit-flag {flag_name}: third arg must be 0 or 1 "
+                     f"(got {val_s!r})")
+        on = val_s == '1'
+        bit = 1 << UNIT_FLAG_BITS[match]
+        new = (comp['flags'] | bit) if on else (comp['flags'] & ~bit)
+        print(f"\nUnit-flag {comp['name']!r} {match}={'on' if on else 'off'}:")
+        set_unit_flags(body_ba, comp, new)
+        flag_results.append((comp['name'], match, on))
+    removed_names = []
+    for ident in (args.remove_companion or []):
+        comp = resolve_companion(enumerate_companions(bytes(body_ba)), ident)
+        print(f"\nRemoving {comp['name']!r} from the roster:")
+        remove_unit(body_ba, comp)
+        removed_names.append(comp['name'])
+
     # Determine output path
     out = Path(args.output) if args.output else src.with_name(src.stem + '_patched' + src.suffix)
     new_dat = pack(magic, header, bytes(body_ba), encrypt=encrypted, compress=compressed)
@@ -2910,6 +3149,29 @@ def main():
             if not ok: all_ok = False
             print(f"  Item {name} (id=0x{item_id:x}): {got}  "
                   f"{'✓' if ok else '✗ (expected '+str(expected)+')'}")
+    if prisoner_results or removed_names or flag_results:
+        rt_comps = enumerate_companions(rt_body)
+        rt_by_name = {c['name']: c for c in rt_comps}
+        for name, made_prisoner in prisoner_results:
+            rt = rt_by_name.get(name)
+            ok = rt is not None and rt['is_prisoner'] == made_prisoner
+            if not ok: all_ok = False
+            state = 'prisoner' if made_prisoner else 'companion'
+            print(f"  {name}: now a {state}  "
+                  f"{'✓' if ok else '✗'}")
+        for name, flag_name, on in flag_results:
+            rt = rt_by_name.get(name)
+            bit = 1 << UNIT_FLAG_BITS[flag_name]
+            ok = rt is not None and rt.get('flags') is not None \
+                and bool(rt['flags'] & bit) == on
+            if not ok: all_ok = False
+            print(f"  {name}.{flag_name}: {'set' if on else 'cleared'}  "
+                  f"{'✓' if ok else '✗'}")
+        for name in removed_names:
+            ok = name not in rt_by_name
+            if not ok: all_ok = False
+            print(f"  {name}: removed from roster  {'✓' if ok else '✗ (still present)'}")
+
     if not all_ok:
         sys.exit("round-trip verification FAILED")
 

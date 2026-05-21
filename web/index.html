@@ -161,6 +161,18 @@
   wt-companion .idx  { color: var(--text-faint); font-family: ui-monospace, monospace; font-size: 12px; }
   wt-companion .extra-ups { color: var(--text-faint); font-size: 12px; margin-top: 10px; font-family: ui-monospace, monospace; }
   wt-companion .stats-warn { color: var(--warn); font-size: 12px; margin-top: 6px; font-style: italic; }
+  wt-companion .prisoner-badge { background: var(--accent-bright); color: #000; font-weight: 600; }
+  wt-companion .flags-section { margin: 6px 0 20px; }
+  wt-companion .flags-label {
+    color: var(--text-dim); font-size: 12px; font-family: ui-monospace, monospace;
+  }
+  wt-companion .flags-grid {
+    display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 6px 0 0;
+  }
+  wt-companion .flag-chip {
+    font-size: 11px; color: var(--text-dim); font-family: ui-monospace, monospace;
+    display: inline-flex; align-items: center; gap: 3px; white-space: nowrap;
+  }
 
   .equip-row, .prof-row, .trait-row {
     display: grid; align-items: center; gap: 8px; padding: 3px 0;
@@ -245,8 +257,7 @@
 
 <script type="module">
 /* ============================================================
- *  Wartales save editor
- *  by bitumin
+ *  Wartales Save Editor · bitumin · v0.4
  * ============================================================ */
 
 // Small DOM helper. textContent only, never innerHTML.
@@ -1076,6 +1087,22 @@ function findCompanionBlock(body, nameOff, searchLimit = 1500) {
   return null;
 }
 
+// --- st.Unit.flags — hxbit.EnumFlags<st.UnitFlag> ---------------------
+// Serialized as a single addInt right after the `kind` string. Bit index =
+// the UnitFlag enum constructor declaration index, from hlboot.dat.
+const UNIT_FLAG_BITS = {
+  Dead: 0, Prisoner: 1, SkinSetArmor: 2, SkinSetColor: 3, FixedClass: 4,
+  WasStocked: 5, LockName: 6, Accompany: 7, IsReserve: 8,
+  ForsakenVillageTroop: 9, __Unused: 10, WasRenamed: 11, AllowInvertClass: 12,
+  WasCaptured: 13, SportTeam: 14, UseSecondaryWeapon: 15, PlayerUnit: 16,
+  HideHelmet: 17, HideBackpack: 18, Recruitable: 19, SpecialUnit: 20,
+  AssignedToContextualTool: 21, CampReserve: 22, IsPatroller: 23,
+};
+const FLAG_PRISONER = 1 << UNIT_FLAG_BITS.Prisoner;       // 0x000002
+// UnitFlag names in bit order — drives the per-companion flag editor.
+const UNIT_FLAG_NAMES = Object.keys(UNIT_FLAG_BITS)
+  .sort((a, b) => UNIT_FLAG_BITS[a] - UNIT_FLAG_BITS[b]);
+
 function enumerateCompanions(body) {
   const out = [];
   for (const [nameOff, name] of enumerateUnitNames(body)) {
@@ -1089,6 +1116,16 @@ function enumerateCompanions(body) {
     try { [kind, kindEnd] = readString(body, kindOff); kind = kind || ''; } catch {}
     block.kind = kind; block.kind_off = kindOff; block.kind_end_off = kindEnd;
     block.woman = !!woman;
+    // flags — EnumFlags<st.UnitFlag> addInt sits right after `kind`.
+    try {
+      const [fval, fnext] = readVarint(body, kindEnd);
+      block.flags = fval; block.flags_off = kindEnd;
+      block.flags_width = fnext - kindEnd;
+      block.is_prisoner = !!(fval & FLAG_PRISONER);
+    } catch {
+      block.flags = null; block.flags_off = null;
+      block.flags_width = null; block.is_prisoner = false;
+    }
     const ups = findUnitUpgrades(body, nameOff, block.origin_off);
     block.upgrades_lp1_off = ups?.upgrades_lp1_off ?? null;
     block.upgrades_end_off = ups?.upgrades_end_off ?? null;
@@ -1099,6 +1136,85 @@ function enumerateCompanions(body) {
     out.push(block);
   }
   out.forEach((c, i) => c.idx = i + 1);
+  return out;
+}
+
+// --- st.Unit flag editor ----------------------------------------------
+// Rewrites a unit's `flags` bitmask (EnumFlags<st.UnitFlag>). The Prisoner
+// bit alone marks a captured prisoner — every other flag (PlayerUnit
+// included) is shared with companions. Splices the addInt (width may
+// change); returns the new body. Callers must re-enumerate.
+function setUnitFlags(body, comp, newFlags) {
+  if (comp.flags_off == null) throw new Error(`${comp.name}: flags not located`);
+  return spliceBytes(body, comp.flags_off, comp.flags_off + comp.flags_width,
+                     encodeVarint(((newFlags & 0xFFFFFF) >>> 0)));
+}
+
+// --- allUnits roster removal ------------------------------------------
+// Offset where a Unit element's uid addInt begins (1- or 5-byte, right
+// before the 2-byte st.Unit CLID).
+function _unitUidStart(body, clidOff) {
+  if (clidOff >= 5 && body[clidOff - 5] === 0x80) return clidOff - 5;
+  return clidOff - 1;
+}
+
+// Locate ent.BasePlayer.allUnits — the contiguous PArray<st.Unit> holding
+// the party (companions AND captured prisoners share it). Returns
+// {count, total_units, len_off, len_width, members} or null.
+function findAllunitsArray(body, comps) {
+  comps = comps || enumerateCompanions(body);
+  if (!comps.length) return null;
+  const ordered = comps.slice().sort((a, b) => a.name_off - b.name_off);
+  const firstClid = ordered[0].name_off - 3;
+  const uid0 = _unitUidStart(body, firstClid);
+  if (uid0 < 1) return null;
+  const lenOff = uid0 - 1;
+  let lp1, after;
+  try { [lp1, after] = readVarint(body, lenOff); } catch { return null; }
+  const count = lp1 - 1;
+  if (after !== uid0 || count < 1 || count > ordered.length) return null;
+  return { count, total_units: ordered.length, len_off: lenOff,
+           len_width: uid0 - lenOff, members: ordered.slice(0, count) };
+}
+
+// Remove a unit from the allUnits roster: splice its bytes out and
+// decrement the array length prefix. Returns the new body. A non-last unit
+// ends exactly where the next unit's uid begins (exact, safe); the LAST
+// element's end can't be determined, so removing it throws.
+// True if any companion has a Relationship trait that inlines another
+// unit's full body — that puts a Unit-CLID marker *inside* another unit,
+// breaking removeUnit's consecutive-marker boundary logic.
+function _hasEmbeddedUnits(body) {
+  for (const c of enumerateCompanions(body)) {
+    const slots = findCompanionEquipment(body, c);
+    const post = slots.length ? findCompanionPostEquipment(body, slots) : null;
+    if (!post || post.partial) return true;
+    if ((post.traits || []).some(t => t.hasEmbeddedUnit)) return true;
+  }
+  return false;
+}
+
+function removeUnit(body, comp) {
+  const arr = findAllunitsArray(body);
+  if (!arr) throw new Error('could not locate the allUnits roster');
+  if (arr.total_units !== arr.count || _hasEmbeddedUnits(body))
+    throw new Error("this save has relationship traits that inline another "
+                    + "unit's body — roster boundaries are ambiguous, so "
+                    + 'removal is unsafe here and is refused');
+  const idx = arr.members.findIndex(m => m.name_off === comp.name_off);
+  if (idx < 0) throw new Error(`${comp.name}: not part of the allUnits roster`);
+  if (arr.count <= 1) throw new Error('refusing to remove the only roster unit');
+  if (idx === arr.count - 1)
+    throw new Error(`${comp.name}: this is the LAST unit in the roster and `
+                    + `its exact byte-extent can't be determined safely — `
+                    + `remove a non-last unit instead`);
+  const start = _unitUidStart(body, comp.name_off - 3);
+  const end = _unitUidStart(body, arr.members[idx + 1].name_off - 3);
+  // decrement the length prefix in place (count < 128 ⇒ width unchanged),
+  // then splice out the unit body.
+  let out = spliceBytes(body, arr.len_off, arr.len_off + arr.len_width,
+                        encodeVarint(arr.count));
+  out = spliceBytes(out, start, end, new Uint8Array(0));
   return out;
 }
 
@@ -1827,6 +1943,7 @@ async function applyDesiredState(state, desired) {
   for (const cp of desired.companions) {
     let comp = relocate(cp.name);
     if (!comp) { err(`companion ${cp.name}: not found`); continue; }
+    if (cp.remove) continue;   // roster removals are applied after this loop
 
     // 4a. Class rename — byte-shifts.
     if (cp.class != null && cp.class !== comp.kind) {
@@ -2025,6 +2142,29 @@ async function applyDesiredState(state, desired) {
         if (jl.level !== lv) ok(`${cp.name}.profession[${pn}].jobsLevel: ${jl.level} → ${lv}`);
       }
     }
+
+    // 4f. Unit flags (byte-shift — the flags addInt may change width).
+    if (cp.flags != null && cp.flags !== comp.flags) {
+      try {
+        const oldF = comp.flags >>> 0;
+        body = setUnitFlags(body, comp, cp.flags);
+        ok(`${cp.name}.flags: 0x${oldF.toString(16)} → 0x${(cp.flags >>> 0).toString(16)}`);
+        comp = relocate(cp.name);
+      } catch (e) { err(`${cp.name}: ${e.message}`); }
+    }
+  }
+
+  // 4g. Roster removals — after every per-companion edit, since each
+  //     removal splices out a large run of bytes.
+  for (const cp of desired.companions) {
+    if (!cp.remove) continue;
+    const comp = relocate(cp.name);
+    if (!comp) { err(`companion ${cp.name}: not found (remove)`); continue; }
+    try {
+      body = removeUnit(body, comp);
+      ok(`${cp.name}: removed from roster (test the save in-game — the unit's `
+         + `uid may still be referenced elsewhere)`);
+    } catch (e) { err(`${cp.name}: ${e.message}`); }
   }
 
   // 5. Inventory (in-place, re-locate per patch).
@@ -2084,7 +2224,15 @@ async function roundTripVerify(state, body, desired) {
     const comps = enumerateCompanions(re.body);
     for (const cp of desired.companions) {
       const rt = comps.find(c => c.name === cp.name);
+      if (cp.remove) {
+        check(!rt, `${cp.name}: removed from roster${rt ? ' (still present)' : ''}`);
+        continue;
+      }
       if (!rt) { check(false, `${cp.name}: missing`); continue; }
+      if (cp.flags != null)
+        check(rt.flags === cp.flags,
+              `${cp.name}.flags: 0x${(rt.flags >>> 0).toString(16)}`
+              + (rt.flags === cp.flags ? '' : ` (expected 0x${(cp.flags >>> 0).toString(16)})`));
       if (cp.class != null)
         check(rt.kind === cp.class, `${cp.name}.class: '${rt.kind}'`);
       if (cp.resetBuild) {
@@ -2194,7 +2342,46 @@ class WtCompanion extends HTMLElement {
         + 'skills, and revert class to its weapon-group base';
     }
     head.push(resetLabel);
+
+    // ---- Prisoner badge (read-only at-a-glance; edit via the flags grid).
+    if (c.is_prisoner)
+      head.push(el('span', { class: 'badge prisoner-badge', text: 'PRISONER' }));
+
+    // ---- Remove-from-roster toggle. The last unit in the roster cannot be
+    //      removed (its byte-extent is unknown) — applyDesiredState reports
+    //      that as an error if attempted.
+    const rmId = `c${c.idx}-remove`;
+    const rmCb = el('input', { type: 'checkbox', id: rmId,
+      data: { kind: 'comp-remove', orig: '0' } });
+    const rmLabel = el('label', { for: rmId,
+      title: 'remove this unit from the party roster entirely',
+      style: { color: 'var(--danger)', fontSize: '12px',
+               fontFamily: 'ui-monospace, monospace' } },
+      rmCb, ' remove');
+    head.push(rmLabel);
+
     this.appendChild(el('div', { class: 'head' }, ...head));
+
+    // ---- Unit flags (st.Unit.flags bitmask). One checkbox per UnitFlag
+    //      bit — Prisoner marks a captured prisoner, PlayerUnit a playable
+    //      character. collect() emits the new bitmask.
+    if (c.flags_off != null) {
+      const grid = el('div', { class: 'flags-grid' });
+      for (const fname of UNIT_FLAG_NAMES) {
+        const bit = UNIT_FLAG_BITS[fname];
+        const on  = !!(c.flags & (1 << bit));
+        const fid = `c${c.idx}-flag-${bit}`;
+        const cb  = el('input', { type: 'checkbox', id: fid,
+          data: { kind: 'comp-flag', bit: String(bit), orig: on ? '1' : '0' } });
+        cb.checked = on;
+        grid.appendChild(el('label', { for: fid, class: 'flag-chip' },
+          cb, ' ' + fname));
+      }
+      this.appendChild(el('div', { class: 'flags-section' },
+        el('div', { class: 'flags-label',
+          text: `unit flags  (0x${(c.flags >>> 0).toString(16)})` }),
+        grid));
+    }
 
     // ---- Class + int fields + rank
     const fieldDefs = [
@@ -2529,6 +2716,18 @@ class WtCompanion extends HTMLElement {
 
     const resetCb = this.querySelector('input[data-kind="comp-reset"]');
     if (resetCb?.checked) { out.resetBuild = true; any = true; }
+
+    // Unit flags — build the new bitmask from the flag checkboxes; emit it
+    // only if it differs from the unit's current `flags`.
+    const flagCbs = [...this.querySelectorAll('input[data-kind="comp-flag"]')];
+    if (flagCbs.length) {
+      let mask = 0;
+      for (const cb of flagCbs) if (cb.checked) mask |= (1 << +cb.dataset.bit);
+      if (mask !== (c.flags >>> 0)) { out.flags = mask; any = true; }
+    }
+
+    const rmCb = this.querySelector('input[data-kind="comp-remove"]');
+    if (rmCb?.checked) { out.remove = true; any = true; }
 
     return any ? out : null;
   }
