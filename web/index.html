@@ -321,7 +321,10 @@ const KNOWN_ATTRS = new Set([
 ]);
 
 const INV_MARKER       = new Uint8Array([0x0c, 0x5c, 0x01]);
-const COMPANION_MARKER = new Uint8Array([0x91, 0x6a, 0x02]);
+// st.Unit on-wire CLID (2-byte BE). Followed by a 1-byte st.StatePersist
+// enum tag — 2 = active party, 1 = None (reserve roster + captured
+// prisoners). Both are real player units; see enumerateUnitNames.
+const UNIT_CLID        = new Uint8Array([0x91, 0x6a]);
 const _PLAYER_INV_ID_GAP = 50;
 
 // Class CLIDs (on-wire, 2-byte BE) from `compute_clid(name)` — see
@@ -887,10 +890,12 @@ function patchInventoryItem(body, entry, newQty) {
 // =========================================================
 // A name may be in any script (Latin, Cyrillic, CJK, ...); we reject only
 // invalid UTF-8 or control characters, which also rules out arbitrary bytes
-// that happen to follow a coincidental COMPANION_MARKER hit.
+// that happen to follow a coincidental CLID hit.
 function* enumerateUnitNames(body) {
-  for (const m of findAll(body, COMPANION_MARKER)) {
-    const off = m + COMPANION_MARKER.length;
+  for (const m of findAll(body, UNIT_CLID)) {
+    const persist = body[m + 2];             // st.StatePersist enum tag
+    if (persist !== 1 && persist !== 2) continue;
+    const off = m + 3;
     if (off >= body.length) continue;
     const plus1 = body[off];
     if (plus1 < 2 || plus1 > 31) continue;   // 1..30 bytes

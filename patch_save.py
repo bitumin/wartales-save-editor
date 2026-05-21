@@ -458,17 +458,20 @@ def read_string(b: bytes, off: int):
     return b[off2:off2+n].decode('utf-8', errors='replace'), off2 + n
 
 # --- companion location ---
-# Each st.Unit instance is preceded by a 4-byte sequence (the UID, written raw).
-# Across all companions in this save the high bytes are constant: `91 6a 02`.
-# That lets us locate every companion by the marker `91 6a 02` followed by
-# `[len+1] [name]`.
-COMPANION_MARKER = b'\x91\x6a\x02'
+# Every st.Unit is serialized as a new hxbit ref: the 2-byte class id
+# `91 6a` (st.Unit's on-wire CLID, big-endian), then a 1-byte
+# st.StatePersist enum tag, then `[len+1] [name]`. The tag is 2 for the
+# active party and 1 (None) for reserve roster members and captured
+# prisoners — both are real player units, so we accept either. (Matching
+# only tag 2 silently hides every benched/captured unit from the editor.)
+UNIT_CLID = b'\x91\x6a'
+_UNIT_REF_RE = re.compile(re.escape(UNIT_CLID) + b'[\x01\x02]')
 
 def _decode_unit_name(name_bytes: bytes):
     """Validate a length-prefixed unit name. Accepts any script (Latin,
     Cyrillic, CJK, ...) as long as the bytes are valid UTF-8 with no control
     characters. Returns the decoded str, or None to reject — rejection also
-    filters random bytes that follow a coincidental COMPANION_MARKER hit."""
+    filters random bytes that follow a coincidental CLID hit."""
     try:
         name = name_bytes.decode('utf-8')
     except UnicodeDecodeError:
@@ -481,12 +484,12 @@ def _decode_unit_name(name_bytes: bytes):
 def enumerate_unit_names(body: bytes):
     """Yield (name_offset, raw_name) for every plausible st.Unit in the body.
 
-    A name is a length-prefixed UTF-8 string (1..30 bytes) preceded by
-    COMPANION_MARKER. The name may be in any script; we reject only invalid
-    UTF-8 or control characters, which also rules out arbitrary bytes that
-    happen to follow the marker.
+    A Unit ref is the `91 6a` CLID + a StatePersist tag (1 or 2), then a
+    length-prefixed UTF-8 name (1..30 bytes). The name may be in any
+    script; we reject only invalid UTF-8 or control characters, which
+    also rules out arbitrary bytes that follow a coincidental CLID hit.
     """
-    for m in re.finditer(re.escape(COMPANION_MARKER), body):
+    for m in _UNIT_REF_RE.finditer(body):
         off = m.end()
         if off >= len(body): continue
         plus1 = body[off]
