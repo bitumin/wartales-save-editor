@@ -190,6 +190,7 @@ export function addTrait(body, comp, traitKind) {
   if (post.traits.some(t => t.kind === 'new' && t.trait_kind === traitKind))
     throw new Error(`${comp.name}: trait '${traitKind}' already present`);
   const uid = maxObservedUid(body) + 1;
+  if (uid > 0x7fffffff - 1) throw new Error('no free object uid available');
   const blob = encodeTraitRef(uid, traitKind);
   // Insert before an embedded-unit (Relationship) trait so it stays last:
   // its end is found by job/jobsLevel/crewJob following it directly.

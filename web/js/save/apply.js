@@ -68,7 +68,7 @@ export function applyEdits(srcBody, edits) {
     if (cp.remove) continue;            // removals run last
     let comp = locate(cp.key);
     if (!comp) { err(`${cp.name}: not found`); continue; }
-    const P = cp.name;
+    const P = cp.label ?? cp.name;
     // Run a splicing step; returns false when the unit can't be re-located.
     const splice = (fn, describe) => {
       try {
@@ -244,8 +244,8 @@ export async function packAndVerify(state, body, edits) {
       // A removed earlier namesake shifts this unit's ordinal down.
       const shift = removed.filter(x => x.name === cp.name && ordinal(x.key) < ordinal(cp.key)).length;
       const rt = comps.find(c => c.key === `${cp.name}#${ordinal(cp.key) - shift}`);
-      if (!rt) { check(false, `${cp.name}: unit not found after patch`); continue; }
-      const P = cp.name;
+      const P = cp.label ?? cp.name;
+      if (!rt) { check(false, `${P}: unit not found after patch`); continue; }
       if (cp.flags != null) check((rt.flags >>> 0) === (cp.flags >>> 0), `${P}.flags: ${hex(rt.flags)}`, hex(cp.flags));
       if (cp.personality != null) check(rt.personality === cp.personality, `${P}.personality: ${rt.personality}`, cp.personality);
       if (cp.class != null) check(rt.kind === cp.class, `${P}.class: ${rt.kind}`, cp.class);
