@@ -155,6 +155,7 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; v
 input[type=checkbox].changed { outline: 2px solid var(--warn); outline-offset: 1px; }
 
 .grid { display: grid; gap: 6px 12px; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+.grid.g2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .grid.g3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .grid.g4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .grid.g5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }

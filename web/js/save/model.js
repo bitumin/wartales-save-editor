@@ -120,3 +120,55 @@ export function directIn(m, obj, fieldName, cls) {
   }
   return out.sort((x, y) => x.at - y.at);
 }
+
+// ---------------------------------------------------------------- values
+const FIXED = new Set(['PInt', 'PFloat', 'PBool', 'PFlags', 'PInt64']);
+
+// Offset just past a value of schema type `t` starting at `p`.
+export function skipValue(m, p, t) {
+  const b = m.body;
+  const vi = () => { const [, q] = readVarint(b, p); p = q; };
+  switch (t.t) {
+    case 'PInt': case 'PFlags': vi(); return p;
+    case 'PFloat': return p + 4;
+    case 'PBool': return p + 1;
+    case 'PInt64': return p + 8;
+    case 'PString': case 'PBytes': { const [n, q] = readVarint(b, p); return q + Math.max(0, n - 1); }
+    case 'PSerializable': case 'PSerInterface': return refAt(m, p).end;
+    case 'PEnum': {
+      const idx = b[p++];
+      const ctor = idx ? m.header.schemas.get(t.name)?.fields[idx - 1] : null;
+      if (ctor?.type?.t === 'PObj') for (const f of ctor.type.fields) p = skipValue(m, p, f.type);
+      return p;
+    }
+    case 'PNull': return FIXED.has(t.of.t) ? (b[p] ? skipValue(m, p + 1, t.of) : p + 1) : skipValue(m, p, t.of);
+    case 'PArray': case 'PVector': { const [n, q] = readVarint(b, p); p = q; for (let i = 0; i < n - 1; i++) p = skipValue(m, p, t.of); return p; }
+    case 'PMap': { const [n, q] = readVarint(b, p); p = q; for (let i = 0; i < n - 1; i++) { p = skipValue(m, p, t.k); p = skipValue(m, p, t.v); } return p; }
+    case 'PObj': return objFields(m, p, t).end;
+    case 'PAlias': case 'PAliasCDB': return skipValue(m, p, t.of);
+    case 'PNoSave': return p;
+    default: throw new Error(`can't skip a ${t.t} value @${p}`);
+  }
+}
+
+// Anonymous object at `p`: { fields: { name: offset | null (absent) }, end }.
+// Null-bits come first: one bit per nullable field, in field order.
+export function objFields(m, p, t) {
+  let bits; [bits, p] = readVarint(m.body, p);
+  const fields = {};
+  if (bits === 0) return { fields: null, end: p };
+  let ni = 0;
+  for (const f of t.fields) {
+    if (f.opt || !FIXED.has(f.type.t)) {
+      const present = ((bits - 1) >> ni) & 1;
+      ni++;
+      if (!present) { fields[f.name] = null; continue; }
+    }
+    fields[f.name] = p;
+    p = skipValue(m, p, f.type);
+  }
+  return { fields, end: p };
+}
+
+// Schema type of obj.field.
+export const fieldType = (m, obj, name) => m.header.schemas.get(obj.cls)?.fields.find(f => f.name === name)?.type;

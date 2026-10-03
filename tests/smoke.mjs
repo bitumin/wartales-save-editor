@@ -10,12 +10,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { unpack } from '../web/js/codec.js';
 import {
-  ALL_TREE_SKILLS, PERSONALITY_VALUES, TRAIT_OPTIONS, UNIT_FLAG_BITS, addableItems, itemOptionsFor, itemsForSlot,
+  ALL_TREE_SKILLS, FACTION_PASSIVE_GROUPS, PERSONALITY_VALUES, TRAIT_OPTIONS, UNIT_FLAG_BITS, addableItems, itemOptionsFor, itemsForSlot,
 } from '../web/js/catalog.js';
 import { buildModel } from '../web/js/save/model.js';
 import { findInventories, findResources, slotRemovalBlocker } from '../web/js/save/inventory.js';
 import { partyUnits, rosterRemovalBlocker, sumUpgrades } from '../web/js/save/unit.js';
-import { findProgress, findWanted } from '../web/js/save/world.js';
+import { findGameOptions, findProgress, findWanted } from '../web/js/save/world.js';
 import { applyEdits, packAndVerify } from '../web/js/save/apply.js';
 
 const dir = process.argv[2] || path.resolve(import.meta.dirname, '..');
@@ -47,7 +47,9 @@ for (const f of files) {
   const invs = findInventories(m);
   const wanted = findWanted(m), prog = findProgress(m);
 
-  const edits = { resources: {}, wanted: {}, paths: [], companions: [], inventory: [], inventoryAdd: [] };
+  const edits = { resources: {}, wanted: {}, paths: [], companions: [], inventory: [], inventoryAdd: [], options: {} };
+  const gameOpts = findGameOptions(m);
+  if (gameOpts) edits.options.noScaling = !gameOpts.noScaling;          // flip region-locked / adaptive
   for (const r of res) edits.resources[r.name] = cross(r.value);
   if (wanted) Object.assign(edits.wanted, { current: wanted.current + 0.1, active: !wanted.active });
   const p0 = prog?.pathInfo.find(p => p.path);
@@ -89,7 +91,9 @@ for (const f of files) {
     if (swap) cp.equipKinds = { [swap.slot]: itemOptionsFor(swap.item_kind).flatMap(([, ids]) => ids).find(id => id !== swap.item_kind) };
     const empty = c.slots.find(s => s.kind === 'null' && itemsForSlot(s.slot));
     if (empty) cp.equipAdd = { [empty.slot]: { kind: itemsForSlot(empty.slot)[0][1][0], level: 3, quality: 1 } };
-    cp.skillAdd = [ALL_TREE_SKILLS.find(s => !c.learntSkills.includes(s))];
+    // one class-tree skill and one faction passive (e.g. the Guard's Lawful Fervour)
+    cp.skillAdd = [ALL_TREE_SKILLS.find(s => !c.learntSkills.includes(s)),
+                   FACTION_PASSIVE_GROUPS.flatMap(([, ids]) => ids).find(s => !c.learntSkills.includes(s))];
     if (c.learntSkills.length) cp.skillRemove = [c.learntSkills[0]];
     edited.add(c.key);
     return cp;
@@ -98,8 +102,8 @@ for (const f of files) {
   const removable = comps.find(c => !edited.has(c.key) && !rosterRemovalBlocker(c));
   if (removable) { edits.companions.push({ key: removable.key, name: removable.name, remove: true }); edited.add(removable.key); }
 
-  const { body: out, errors, placements } = applyEdits(body, edits);
-  const verify = await packAndVerify(state, out, edits, placements);
+  const { body: out, header, errors, placements } = applyEdits(body, edits, state.header);
+  const verify = await packAndVerify(state, out, edits, placements, header);
   const after = partyUnits(buildModel(out));
   const drift = comps.filter(c => !edited.has(c.key)).filter(c => {
     const a = after.find(x => x.uid === c.uid);

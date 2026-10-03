@@ -3,7 +3,7 @@
 
 import { el, option } from '../dom.js';
 import {
-  ALL_TREE_SKILLS, BASE_STATS, KNOWN_FLAGS_MASK, PERSONALITY_VALUES, RECRUITABLE_CLASSES, TITLES, titleText,
+  ALL_TREE_SKILLS, BASE_STATS, FACTION_PASSIVE_GROUPS, KNOWN_FLAGS_MASK, PERSONALITY_VALUES, RECRUITABLE_CLASSES, TITLES, titleText,
   TRAIT_OPTIONS, UNIT_FLAG_BITS, UNIT_FLAG_NAMES, UNIT_RANK_NAMES, className, classTree,
   isPassiveSkill, itemName, itemOptionsFor, itemQualityMax, itemsForSlot, personalityName,
   skillName, traitName,
@@ -114,10 +114,12 @@ export class UnitCard extends HTMLElement {
       tree.length ? [`${className(c.kind)} tree`, tree.map(([id]) => id)] : null,
       ['All active skills', ALL_TREE_SKILLS.filter(id => !isPassiveSkill(id))],
       ['All passive skills', ALL_TREE_SKILLS.filter(isPassiveSkill)],
+      ...FACTION_PASSIVE_GROUPS,
     ].filter(Boolean);
     return this.section('Learnt skills',
       chipEditor({ items: c.learntSkills.map(id => ({ id })), groups, label, hint, role: 'skill',
-        max: LIMITS.skillEntries, placeholder: 'Learn a skill…', onChange: () => this.changed() }));
+        max: LIMITS.skillEntries, placeholder: 'Learn a skill…', onChange: () => this.changed() }),
+      el('p', { class: 'muted small', text: 'Includes faction passives (e.g. the Guard\'s Lawful Fervour). Skills from outside the unit\'s class tree are written as-is; check them in-game.' }));
   }
 
   renderEquipment() {

@@ -1,9 +1,9 @@
 // Single-instance global blocks read from the save model: st.player.Wanted
-// (suspicion) and st.player.Progress (path levels / xp).
+// (suspicion), st.player.Progress (path levels / xp) and the game options.
 
 import { readVarint, setVarint, tryReadString, viewOf } from '../codec.js';
 import { f32Sane, LIMITS } from '../limits.js';
-import { fieldOff, f32 } from './model.js';
+import { fieldOff, fieldType, f32, int, objFields } from './model.js';
 
 // Every Wanted field is fixed width (F32 or Bool), so edits are in place.
 export const WANTED_FIELDS = [
@@ -68,3 +68,42 @@ export function patchPathField(body, prog, pathName, field, newVal) {
     return { ok: false, reason: `path ${pathName}.${field}: ${newVal} out of range` };
   return { ok: true, old: entry[field], body: setVarint(body, entry[`${field}_off`], entry[field], newVal) };
 }
+
+// =========================================================
+//  GAME OPTIONS (st.GameState.options)
+// =========================================================
+// noScaling = true is "Region-locked" (enemy levels fixed per region);
+// false is "Adaptive" (enemies scale with the troop).
+export function findGameOptions(m) {
+  const t = fieldType(m, m.root, 'options');
+  const off = fieldOff(m.root, 'options');
+  if (!t || off == null) return null;
+  const { fields } = objFields(m, off, t);
+  if (!fields || fields.noScaling == null) return null;
+  return {
+    noScaling: m.body[fields.noScaling] === 1, noScaling_off: fields.noScaling,
+    difficultyFight: fields.difficultyFight != null ? int(m, fields.difficultyFight) : null,
+    difficultySim: fields.difficultySim != null ? int(m, fields.difficultySim) : null,
+  };
+}
+
+// The save header (a Haxe-serialized object shown by the game's load menu)
+// mirrors some options as `y<len>:<key>` followed by t / f. Flip in place.
+export function patchHeaderBool(header, key, value) {
+  const tag = `y${key.length}:${key}`;
+  const text = new TextDecoder('latin1').decode(header);
+  const i = text.indexOf(tag);
+  if (i < 0) return null;
+  const at = i + tag.length;
+  if (header[at] !== 0x74 && header[at] !== 0x66) return null;      // 't' / 'f'
+  const out = new Uint8Array(header);
+  out[at] = value ? 0x74 : 0x66;
+  return out;
+}
+
+export const headerBool = (header, key) => {
+  const tag = `y${key.length}:${key}`;
+  const text = new TextDecoder('latin1').decode(header);
+  const i = text.indexOf(tag);
+  return i < 0 ? null : text[i + tag.length] === 't';
+};

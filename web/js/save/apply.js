@@ -17,6 +17,7 @@
 //                  flags?, personality?, title?, remove? }],
 //   inventory:    [{ inv, slot, name, qty?, level?, quality?, remove? }],   (slot = index in grid)
 //   inventoryAdd: [{ inv, kind, qty?, level?, quality? }],
+//   options:    { noScaling?: bool },          (game mode; mirrored in the save header)
 // }
 
 import { pack, unpack } from '../codec.js';
@@ -32,7 +33,10 @@ import {
   rewriteEquipmentKind, setLearntSkills, setUnitFlags, setUnitPersonality, setUnitTitle, setUpgradeTotal,
   unequipItem,
 } from './unit-edit.js';
-import { WANTED_FIELDS, findProgress, findWanted, patchPathField, patchWantedField } from './world.js';
+import {
+  WANTED_FIELDS, findGameOptions, findProgress, findWanted, headerBool, patchHeaderBool, patchPathField,
+  patchWantedField,
+} from './world.js';
 
 const hex = v => `0x${(v >>> 0).toString(16)}`;
 const signed = v => `${v >= 0 ? '+' : ''}${v}`;
@@ -40,11 +44,13 @@ const titleText = t => t || '(none)';
 
 export function countEdits(e) {
   return Object.keys(e.resources).length + Object.keys(e.wanted).length + e.paths.length
-       + e.companions.length + e.inventory.length + (e.inventoryAdd?.length || 0);
+       + e.companions.length + e.inventory.length + (e.inventoryAdd?.length || 0)
+       + Object.keys(e.options || {}).length;
 }
 
-export function applyEdits(srcBody, edits) {
+export function applyEdits(srcBody, edits, srcHeader = null) {
   let body = new Uint8Array(srcBody);
+  let header = srcHeader;
   let model = null;
   const M = () => (model && model.body === body ? model : (model = buildModel(body)));
   const unitByUid = uid => partyUnits(M()).find(c => c.uid === uid) || null;
@@ -76,6 +82,17 @@ export function applyEdits(srcBody, edits) {
     const w = findWanted(M());
     if (!w) { err('Wanted block not found'); break; }
     step(() => patchWantedField(body, w, key, val), `Wanted.${key}: ${w[key]} → ${val}`);
+  }
+
+  // 2b. Game mode. The header copy is what the game's load menu shows.
+  if (edits.options?.noScaling != null) {
+    const o = findGameOptions(M());
+    const mode = v => (v ? 'Region-locked' : 'Adaptive');
+    if (!o) err('Game options not found');
+    else if (step(() => { body[o.noScaling_off] = edits.options.noScaling ? 1 : 0; }, `Game mode: ${mode(o.noScaling)} → ${mode(edits.options.noScaling)}`) && header) {
+      const h = patchHeaderBool(header, 'noScaling', edits.options.noScaling);
+      if (h) header = h; else ok('(the save header has no game-mode entry; only the game data was changed)');
+    }
   }
 
   // 3. Paths.
@@ -204,23 +221,30 @@ export function applyEdits(srcBody, edits) {
       placements.push({ inv: add.inv, slot: s.index, kind: add.kind, ...opts });
   }
 
-  return { body, log, errors: log.filter(l => !l.ok).map(l => l.msg), placements };
+  return { body, header, log, errors: log.filter(l => !l.ok).map(l => l.msg), placements };
 }
 
 // Pack, unpack and re-read the whole save (which must parse to its last
 // byte), then check every requested value.
-export async function packAndVerify(state, body, edits, placements = []) {
-  const packed = await pack(state.magic, state.header, body, state.encrypted, state.compressed);
+export async function packAndVerify(state, body, edits, placements = [], header = state.header) {
+  const packed = await pack(state.magic, header, body, state.encrypted, state.compressed);
   const lines = [];
   const check = (cond, msg, expected) =>
     lines.push({ ok: !!cond, msg: cond || expected === undefined ? msg : `${msg} (expected ${expected})` });
-  let m;
+  let m, re;
   try {
-    m = buildModel((await unpack(packed)).body);
+    re = await unpack(packed);
+    m = buildModel(re.body);
     check(true, `save structure intact (${m.objects.length.toLocaleString()} objects read to the last byte)`);
   } catch (e) {
     check(false, `save structure broken: ${e.message}`);
     return { allOk: false, lines, packed };
+  }
+
+  if (edits.options?.noScaling != null) {
+    const want = edits.options.noScaling, got = findGameOptions(m)?.noScaling, hdr = headerBool(re.header, 'noScaling');
+    const mode = v => (v ? 'Region-locked' : 'Adaptive');
+    check(got === want && (hdr == null || hdr === want), `Game mode: ${mode(got)}${hdr == null ? '' : ` (load menu: ${mode(hdr)})`}`, mode(want));
   }
 
   const resources = findResources(m);

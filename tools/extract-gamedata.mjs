@@ -87,6 +87,19 @@ for (const c of sheet('unitClass')) {
   if (tree.length) classTrees[c.id] = tree;
   tree.forEach(([s]) => treeSkills.add(s));
 }
+// Faction passives: the passive skills enemy factions / creature packs get
+// (unitPattern.passiveSkills). Hunt / variant patterns share their base
+// faction's list.
+const factionPassives = new Map();
+for (const p of sheet('unitPattern')) {
+  const ids = (p.passiveSkills || []).map(x => x.skill).filter(id => skillLines.has(id));
+  if (!ids.length) continue;
+  const base = p.id.replace(/(Hunt|Light|Belerion|RoyalKnights)$/, '') || p.id;
+  if (!factionPassives.has(base)) factionPassives.set(base, new Set());
+  ids.forEach(id => { factionPassives.get(base).add(id); treeSkills.add(id); });
+}
+const factionPassiveList = [...factionPassives].map(([k, ids]) => [k, [...ids]]).sort(([a], [b]) => a.localeCompare(b));
+
 const skills = Object.fromEntries([...treeSkills].sort().map(id =>
   [id, [skillNames[id] || '', PASSIVE_MODES.has(skillLines.get(id).mode) ? 1 : 0]]));
 
@@ -129,6 +142,8 @@ export const ALL_CLASSES = ${JSON.stringify(sheet('unitClass').map(l => l.id))};
 export const SKILLS = ${JSON.stringify(skills)};
 // class id → [[skill id, unlock level], …]
 export const CLASS_TREES = ${JSON.stringify(classTrees)};
+// Passive skills of enemy factions and creatures: [[pattern, [skill ids]], …].
+export const FACTION_PASSIVES = ${JSON.stringify(factionPassiveList)};
 // item id → item type, for named items only; item type → parent type.
 export const ITEM_TYPES = ${JSON.stringify(itemTypes)};
 export const ITEM_TYPE_PARENTS = ${JSON.stringify(typeParents)};

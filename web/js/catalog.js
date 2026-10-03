@@ -265,3 +265,8 @@ export const titleText = (id, woman = false) => {
   const t = _TITLES.find(x => x.id === id);
   return t ? (woman ? t.titleWoman : t.title) : id ? humanize(id) : '';
 };
+
+// Passive skills of enemy factions and creature packs, by faction, for the
+// "learn a skill" picker: [[label, [skill ids]], …].
+import { FACTION_PASSIVES as _FACTION_PASSIVES } from './gamedata.js';
+export const FACTION_PASSIVE_GROUPS = _FACTION_PASSIVES.map(([faction, ids]) => [`Faction passives · ${humanize(faction)}`, ids]);

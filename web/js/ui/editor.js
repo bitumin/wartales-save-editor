@@ -1,16 +1,16 @@
 // Root component: file loading, section rendering, change tracking and the
 // patch → verify → download flow.
 
-import { el } from '../dom.js';
+import { el, option } from '../dom.js';
 import { unpack } from '../codec.js';
 import { RESOURCE_LABEL, itemName } from '../catalog.js';
 import { anyWidthRange, capped, GAME, LIMITS } from '../limits.js';
 import { buildModel } from '../save/model.js';
 import { findInventories, findResources } from '../save/inventory.js';
 import { partyUnits, rosterRemovalBlocker } from '../save/unit.js';
-import { WANTED_FIELDS, findProgress, findWanted } from '../save/world.js';
+import { WANTED_FIELDS, findGameOptions, findProgress, findWanted } from '../save/world.js';
 import { applyEdits, countEdits, packAndVerify } from '../save/apply.js';
-import { changedValue, checkbox, field, floatInput, intInput, isInvalid, resetControl } from './fields.js';
+import { changedValue, checkbox, field, floatInput, intInput, isInvalid, resetControl, trackedSelect } from './fields.js';
 import { resetChips } from './chips.js';
 import { INVENTORY_LABELS } from './options.js';
 import './unit-card.js';
@@ -90,6 +90,7 @@ class WartalesEditor extends HTMLElement {
         inventories: findInventories(model),
         wanted: findWanted(model),
         progress: findProgress(model),
+        options: findGameOptions(model),
         removalBlockers: new Map(companions.map(c => [c.key, rosterRemovalBlocker(c)])),
       };
       this.renderEditor();
@@ -159,6 +160,17 @@ class WartalesEditor extends HTMLElement {
             : floatInput(w[spec.key], f32, { data: { role: 'wanted', field: spec.key } }))))));
     }
     const paths = progress?.pathInfo.filter(p => p.path) || [];
+    const opts = this.state.options;
+    if (opts) {
+      const mode = trackedSelect([
+        option('locked', 'Region-locked'),
+        option('adaptive', 'Adaptive'),
+      ], opts.noScaling ? 'locked' : 'adaptive', { data: { role: 'game-mode' } });
+      mode.title = 'Region-locked: each region has fixed enemy levels. Adaptive: enemies scale with your troop.';
+      parts.push(el('div', { class: 'ov-block' }, el('h3', { text: 'Game mode' }),
+        el('div', { class: 'grid g2' }, field('Enemy levels', mode)),
+        el('p', { class: 'hint', text: 'Chosen when the campaign starts. Changing it here rewrites the save and its load-menu entry; check in-game how already-spawned enemies react.' })));
+    }
     if (paths.length) parts.push(el('div', { class: 'ov-block' }, el('h3', { text: 'Paths' }),
       el('table', { class: 'paths' },
         el('thead', null, el('tr', null, el('th'), el('th', { text: 'Level' }), el('th', { text: 'XP' }))),
@@ -275,7 +287,7 @@ class WartalesEditor extends HTMLElement {
   }
 
   collectEdits() {
-    const e = { resources: {}, wanted: {}, paths: [], companions: [], inventory: [], inventoryAdd: [] };
+    const e = { resources: {}, wanted: {}, paths: [], companions: [], inventory: [], inventoryAdd: [], options: {} };
     const each = (role, fn) => {
       for (const c of this.querySelectorAll(`[data-role="${role}"]`)) {
         const v = changedValue(c);
@@ -285,6 +297,7 @@ class WartalesEditor extends HTMLElement {
     each('resource', (c, v) => { e.resources[c.dataset.name] = v; });
     each('wanted', (c, v) => { e.wanted[c.dataset.field] = v; });
     each('path', (c, v) => e.paths.push({ path: c.dataset.path, field: c.dataset.field, val: v }));
+    each('game-mode', (c, v) => { e.options.noScaling = v === 'locked'; });
     for (const card of this.querySelectorAll('unit-card')) {
       const u = card.collect();
       if (u) e.companions.push(u);
@@ -304,8 +317,8 @@ class WartalesEditor extends HTMLElement {
     this.downloadBtn.disabled = true;
     this.downloadBtn.textContent = 'Patching…';
     try {
-      const { body, log, errors, placements } = applyEdits(this.state.body, edits);
-      const verify = await packAndVerify(this.state, body, edits, placements);
+      const { body, header, log, errors, placements } = applyEdits(this.state.body, edits, this.state.header);
+      const verify = await packAndVerify(this.state, body, edits, placements, header);
       if (errors.length || !verify.allOk) {
         this.showResult({ ok: false, log, lines: verify.lines });
         return;
