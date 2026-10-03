@@ -1,6 +1,6 @@
 # Wartales Save Editor
 
-A browser-based editor for Wartales `.dat` saves. It covers resources (including Reputation, Fame and other DLC currencies when present), Wanted status and path progress; party members (any class, rank, personality, level/XP/aptitude, stat bonuses, learnt skills, equipment including equipping empty slots, professions, traits, unit flags, reset build, roster removal); and the carried inventory, camp chest and tavern storage (change amounts and item levels, add any item, remove items). Traits, classes, skills and items show their in-game English names, and every field is limited to what the game and the save format accept. Saves are read, patched and re-signed entirely client-side; nothing is uploaded.
+A browser-based editor for Wartales `.dat` saves. It covers resources (Gold, Influence, Valour, Reputation and other currencies), Wanted status and path progress; party members on the roster, in the camp and working in the tavern (any class, rank, personality, title such as "the Pigs Bane", level/XP/aptitude, stat bonuses, learnt skills, equipment including equipping empty slots, professions, traits, unit flags, reset build); and the carried inventory, camp chest and tavern storage (change amounts and item levels, add any item, remove items). Traits, classes, skills, items and titles show their in-game English names, and every field is limited to what the game accepts. Saves are read, patched and re-signed entirely client-side; nothing is uploaded.
 
 Live: https://wartales-save-editor.pages.dev
 
@@ -24,9 +24,10 @@ web/
   js/catalog.js         game enums, pickers and display-name helpers
   js/gamedata.js        generated: in-game names, class trees, item types
   js/limits.js          value ranges shared by parsers and inputs
-  js/save/resources.js  resources (Gold, Influence, …)
-  js/save/inventory.js  inventories (slot grids) and new-item encoding
-  js/save/unit.js       party unit parsing (progression, upgrades, equipment, traits)
+  js/save/hxbit.js      reads the embedded hxbit schemas and walks the whole save
+  js/save/model.js      objects, field offsets and references from that walk
+  js/save/inventory.js  inventories, resources and new-item encoding
+  js/save/unit.js       party units (roster, camp, tavern) read from the model
   js/save/unit-edit.js  unit mutations
   js/save/world.js      Wanted + path progress
   js/save/apply.js      ordered edit application + round-trip verification
@@ -36,13 +37,20 @@ tests/
   check-imports.mjs     every relative import / href resolves
 tools/
   extract-gamedata.mjs  regenerate web/js/gamedata.js from the game's res.pak
+  hlboot.mjs            HashLink bytecode reader (types, functions, opcodes)
+  hxbit-schema.mjs      extract serialization schemas from the bytecode
+  hl-dis.mjs            disassemble one bytecode function
 ```
+
+### How the save is read
+
+The decompressed save body is a standard [hxbit](https://github.com/HeapsIO/hxbit) save: an `HXS` header with a table of every class used, then the schemas of those classes (field names, types, and whether each class is final), then the object graph rooted at `st.GameState`. `save/hxbit.js` reads those embedded schemas and walks the whole graph, so every object's byte range and field offsets are known exactly. All sample saves are read to their last byte. `tools/hxbit-schema.mjs` extracts the same schemas from the game bytecode, for reference.
 
 ### How edits are made safely
 
-- Integers are hxbit varints: 1 byte for 0–127, 5 bytes otherwise. A change that keeps the size is written in place; one that crosses 127/128 is re-encoded (spliced) and everything after it is re-located before the next edit. The exception is quantities stored without an XOR copy (Valour, some inventory slots), which keep their size. Class, flags, personality, stat bonuses, traits, skills and item kinds are always re-encoded.
-- Units are identified by name plus ordinal among same-named units.
-- Every download is re-packed, re-parsed and checked field by field before it's offered; on any mismatch nothing is downloaded.
+- Each edit splices the bytes of one field or list element at its exact offset, then the save is re-walked before the next edit.
+- Removing something (a trait, item, equipment slot, roster entry) is allowed only when no other part of the save refers to what would be deleted. hxbit writes an object in full only the first time and uses its id afterwards, so deleting a referenced object would leave dangling ids.
+- Every download is re-packed, re-read in full (it must parse to the last byte) and checked field by field before it's offered; on any mismatch nothing is downloaded.
 
 ### Game data
 
