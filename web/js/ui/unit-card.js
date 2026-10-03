@@ -62,7 +62,9 @@ export class UnitCard extends HTMLElement {
       text: "Not a recruitable class; the game may not support it on party members. Test the save." });
     cls.addEventListener('change', () => { note.hidden = RECRUITABLE_CLASSES.has(cls.value) || cls.value === cls.dataset.orig; });
     const pers = c.personality == null
-      ? trackedSelect([option('', '(none)')], '', { disabled: true, title: "This unit has no personality; adding one isn't supported" })
+      ? trackedSelect([option('', c.post?.partial ? '(unreadable)' : '(none)')], '', { disabled: true, title: c.post?.partial
+          ? "Can't be read for this unit: its data embeds another unit's (e.g. a relationship partner)"
+          : "This unit has no personality; adding one isn't supported" })
       : trackedSelect(PERSONALITY_VALUES.map(v => option(v, personalityName(v))), c.personality, { data: { role: 'personality' } });
     return el('div', { class: 'grid g3 identity' },
       el('label', { class: 'field span2' }, el('span', { class: 'field-label', text: 'Class' }), cls, note),
@@ -198,6 +200,8 @@ export class UnitCard extends HTMLElement {
   renderProfessions() {
     const post = this.comp.post;
     if (!post) return null;
+    if (post.partial) return this.section('Professions', el('p', { class: 'muted small',
+      text: "Profession levels and personality can't be read for this unit: its data embeds another unit's (e.g. a relationship partner). They're kept as they are." }));
     const traits = new Map(post.traits.filter(t => t.kind === 'new').map(t => [t.trait_kind, t]));
     const jobs = new Map(post.jobsLevel.map(j => [j.job, j]));
     const names = new Set([...jobs.keys(), ...[...traits].filter(([, t]) => t.level > 0 || t.xp > 0).map(([n]) => n)]);

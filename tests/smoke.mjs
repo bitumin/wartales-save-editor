@@ -41,6 +41,11 @@ for (const f of files) {
   try { state = await unpack(raw); } catch (e) { console.log(`✗ ${f}: ${e.message}`); failed++; continue; }
   const body = state.body;
   const comps = enumerateCompanions(body);
+  // No two units may resolve to the same tail (professions / personality).
+  const tails = comps.map(c => c.post && !c.post.partial ? c.post.crewJob.next_off : null).filter(x => x != null);
+  const shared = tails.length !== new Set(tails).size;
+  const persOffs = comps.map(c => c.personality_off).filter(x => x != null);
+  const sharedPers = persOffs.length !== new Set(persOffs).size;
   const res = scanResources(body, RESOURCES.map(([n]) => n));
   const invs = findInventories(body);
   const items = invs.reduce((n, i) => n + i.slots.filter(x => !x.empty).length, 0);
@@ -116,13 +121,14 @@ for (const f of files) {
     return !a || summarize(a) !== summarize(c);
   });
 
-  const ok = !errors.length && verify.allOk && !drift.length;
+  const ok = !errors.length && verify.allOk && !drift.length && !shared && !sharedPers;
   if (!ok) failed++;
   const ms = Math.round(performance.now() - t0);
   console.log(`${ok ? '✓' : '✗'} ${f}: ${comps.length} units, ${res.length} resources, ${items} items in ${invs.map(i => i.id).join('/')}, `
     + `${verify.lines.length} checks${removable ? ', 1 removal' : ''}${twin ? `, twin ${twin.key}` : ''} (${ms} ms)`);
   for (const e of errors) console.log(`    apply: ${e}`);
   for (const l of verify.lines) if (!l.ok) console.log(`    verify: ${l.msg}`);
+  if (shared || sharedPers) console.log('    two units share one tail (professions/personality)');
   for (const c of drift) console.log(`    drift: ${c.key} changed without being edited`);
 }
 console.log(failed ? `\n${failed} of ${files.length} saves failed` : `\nall ${files.length} saves passed`);

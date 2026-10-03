@@ -537,6 +537,7 @@ export function enumerateCompanions(body) {
     c.post  = findCompanionPostEquipment(body, c.slots);
     out.push(c);
   }
+  distrustSharedTails(out);
   const clids = out.map(c => c.name_off - 3).sort((a, b) => a - b);
   for (const c of out) {
     const p = findCompanionPersonality(body, c.post, clids);
@@ -544,6 +545,37 @@ export function enumerateCompanions(body) {
     c.personality_off = p ? p.off : null;
   }
   return out;
+}
+
+// A unit whose trait embeds another unit (e.g. a "Couple" partner) can have
+// that partner's end mis-pinned so that its own job/jobsLevel/crewJob walk
+// lands on the partner's. Two units then share one tail, and edits to the
+// outer unit's professions or personality would hit the partner. Only the
+// innermost unit (the one stored last) owns that tail; the outer ones are
+// downgraded to a partial parse: traits up to the linking trait stay
+// editable, everything after it is treated as unknown.
+function distrustSharedTails(units) {
+  const byTail = new Map();
+  for (const u of units) {
+    const end = u.post && !u.post.partial ? u.post.crewJob.next_off : null;
+    if (end == null) continue;
+    if (!byTail.has(end)) byTail.set(end, []);
+    byTail.get(end).push(u);
+  }
+  for (const group of byTail.values()) {
+    if (group.length < 2) continue;
+    const owner = group.reduce((a, b) => (b.name_off > a.name_off ? b : a));
+    for (const u of group) {
+      if (u === owner) continue;
+      const post = u.post;
+      const emb = post.traits.findIndex(t => t.hasEmbeddedUnit);
+      if (emb < 0) { u.post = null; continue; }
+      const traits = post.traits.slice(0, emb + 1);
+      traits[emb] = { ...traits[emb], endUnknown: true };
+      u.post = { ...post, partial: true, traits, insertAt: traits[emb].start_off,
+                 traits_end_off: traits[emb].start_off, jobsLevel: [], job: null, crewJob: null };
+    }
+  }
 }
 
 export const sumUpgrades = (comp, attr) =>
