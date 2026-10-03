@@ -93,9 +93,11 @@ function readTypeDesc(b, p) {
 const FIXED = new Set(['PInt', 'PFloat', 'PBool', 'PFlags', 'PInt64']);
 const nullable = (f) => f.opt || !FIXED.has(f.type?.t);
 
-// Walk the whole object graph. Returns { header, objects, end } where each
-// object is { uid, cls, start, clidOff, dataStart, end, fields: [{ name, off }] }
-// in the order objects are first written. Throws with a byte offset on any
+// Walk the whole object graph. Returns { header, objects, refs, end } where
+// each object is { uid, cls, start, clidOff, dataStart, end, parent,
+// fields: [{ name, off }] } in the order objects are first written (parent =
+// { uid, field } of the object whose field defined it), and refs maps each uid
+// to the [start, end) ranges of every later reference to it. Throws with a byte offset on any
 // structure it can't follow.
 export function walkSave(body) {
   const header = readHeader(body);
@@ -107,6 +109,8 @@ export function walkSave(body) {
   const view = viewOf(body);
   const seen = new Set();
   const objects = [];
+  const refs = new Map();
+  let context = null;                           // { uid, field } being read
   let p = header.contentStart;
 
   const fail = msg => { throw new Error(`${msg} @0x${p.toString(16)}`); };
@@ -117,7 +121,11 @@ export function walkSave(body) {
     const start = p;
     const uid = varint();
     if (uid === 0) return null;
-    if (seen.has(uid)) return { uid };
+    if (seen.has(uid)) {
+      if (!refs.has(uid)) refs.set(uid, []);
+      refs.get(uid).push([start, p]);
+      return { uid };
+    }
     seen.add(uid);
     let cls = declared, clidOff = null;
     const sch = schemas.get(declared);
@@ -130,12 +138,15 @@ export function walkSave(body) {
     }
     const s = schemas.get(cls);
     if (!s) fail(`no schema for ${cls}`);
-    const obj = { uid, cls, start, clidOff, dataStart: p, fields: [] };
+    const obj = { uid, cls, start, clidOff, dataStart: p, fields: [], parent: context };
     objects.push(obj);
+    const outer = context;
     for (const f of s.fields) {
       obj.fields.push({ name: f.name, off: p });
+      context = { uid, field: f.name };
       value(f.type);
     }
+    context = outer;
     obj.end = p;
     return obj;
   }
@@ -203,5 +214,5 @@ export function walkSave(body) {
   }
 
   ref('st.GameState', true);
-  return { header, objects, end: p, view };
+  return { header, objects, refs, end: p };
 }

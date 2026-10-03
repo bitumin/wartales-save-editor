@@ -3,11 +3,11 @@
 
 import { el } from '../dom.js';
 import { unpack } from '../codec.js';
-import { RESOURCES, RESOURCE_LABEL } from '../catalog.js';
-import { anyWidthRange, capped, GAME, inPlaceIntRange, LIMITS } from '../limits.js';
-import { scanResources } from '../save/resources.js';
-import { findInventories, uidOccurrences } from '../save/inventory.js';
-import { enumerateCompanions, rosterRemovalBlocker } from '../save/unit.js';
+import { RESOURCE_LABEL, itemName } from '../catalog.js';
+import { anyWidthRange, capped, GAME, LIMITS } from '../limits.js';
+import { buildModel } from '../save/model.js';
+import { findInventories, findResources } from '../save/inventory.js';
+import { partyUnits, rosterRemovalBlocker } from '../save/unit.js';
 import { WANTED_FIELDS, findProgress, findWanted } from '../save/world.js';
 import { applyEdits, countEdits, packAndVerify } from '../save/apply.js';
 import { changedValue, checkbox, field, floatInput, intInput, isInvalid, resetControl } from './fields.js';
@@ -81,17 +81,16 @@ class WartalesEditor extends HTMLElement {
     try {
       const raw = new Uint8Array(await file.arrayBuffer());
       const st = await unpack(raw);
-      const body = st.body;
-      const companions = enumerateCompanions(body);
+      const model = buildModel(st.body);                    // reads the whole save exactly
+      const companions = partyUnits(model);
       this.state = {
-        ...st, fileName: file.name,
-        resources: scanResources(body, RESOURCES.map(([n]) => n)),
+        ...st, fileName: file.name, model,
+        resources: findResources(model),
         companions,
-        inventories: findInventories(body),
-        refs: uidOccurrences(body),
-        wanted: findWanted(body),
-        progress: findProgress(body),
-        removalBlockers: new Map(companions.map(c => [c.key, rosterRemovalBlocker(body, companions, c)])),
+        inventories: findInventories(model),
+        wanted: findWanted(model),
+        progress: findProgress(model),
+        removalBlockers: new Map(companions.map(c => [c.key, rosterRemovalBlocker(c)])),
       };
       this.renderEditor();
     } catch (e) {
@@ -149,7 +148,7 @@ class WartalesEditor extends HTMLElement {
     const parts = [];
     if (resources.length) parts.push(el('div', { class: 'ov-block' }, el('h3', { text: 'Resources' }),
       el('div', { class: 'grid g4' }, resources.map(r =>
-        field(RESOURCE_LABEL[r.name], intInput(r.value, r.form === 'null/c1' ? inPlaceIntRange(r.value, LIMITS.quantity) : anyWidthRange(LIMITS.quantity),
+        field(RESOURCE_LABEL[r.name] || itemName(r.name), intInput(r.value, anyWidthRange(LIMITS.quantity),
           { data: { role: 'resource', name: r.name } }))))));
     if (w) {
       const f32 = { min: LIMITS.f32[0], max: LIMITS.f32[1] };
@@ -175,12 +174,13 @@ class WartalesEditor extends HTMLElement {
   }
 
   unitsSection() {
-    const { companions, removalBlockers, refs } = this.state;
+    const { companions, removalBlockers, model } = this.state;
     if (!companions.length) return null;
     const open = companions.length <= 2;
     const cards = companions.map(c => {
       const card = document.createElement('unit-card');
-      card.bind(c, { removalBlocker: removalBlockers.get(c.key), open, refs });
+      const sameName = companions.filter(x => x.name === c.name).length > 1;
+      card.bind(c, { removalBlocker: removalBlockers.get(c.key), open, model, sameName });
       return card;
     });
     const toggle = state => () => this.querySelectorAll('unit-card > details').forEach(d => { d.open = state; });
@@ -192,7 +192,7 @@ class WartalesEditor extends HTMLElement {
   }
 
   inventorySection() {
-    const { inventories, refs } = this.state;
+    const { inventories, model } = this.state;
     if (!inventories.length) return null;
     const tabs = el('div', { class: 'tabs', role: 'tablist' });
     const panes = el('div');
@@ -200,7 +200,7 @@ class WartalesEditor extends HTMLElement {
       const [label, desc] = INVENTORY_LABELS[inv.kind];
       const used = inv.slots.filter(s => !s.empty).length;
       const view = document.createElement('inventory-view');
-      view.bind(inv, refs);
+      view.bind(inv, model);
       view.hidden = i > 0;
       const tab = el('button', { type: 'button', class: `tab${i ? '' : ' active'}`, role: 'tab', title: desc,
         'aria-selected': String(!i), onclick: () => {

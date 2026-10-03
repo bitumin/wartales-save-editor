@@ -1,17 +1,16 @@
-// st.Unit mutations. In-place edits mutate `body` and return { ok, reason };
-// splicing edits return a new body (offsets in `comp` are stale afterwards,
-// so callers must re-enumerate).
+// st.Unit mutations. Offsets come from the exact save model (comp.model), so
+// every edit knows precisely where a field or list element starts and ends.
+// In-place edits mutate `body`; splicing edits return a new body (offsets in
+// `comp` are stale afterwards, so callers rebuild the model).
 
 import {
-  clidBytes, concatBytes, encodeString, encodeVarint, findAll, indexOfBytes, readVarint, spliceBytes,
-  setVarint, varintWidth, viewOf, writeVarintInPlace,
+  clidBytes, concatBytes, encodeString, encodeVarint, readVarint, setVarint, spliceBytes,
 } from '../codec.js';
 import { BASE_CLASS, PERSONALITY_VALUES, itemSubclassFor } from '../catalog.js';
-import { encodeNewItem, uidReferencedElsewhere } from './inventory.js';
+import { encodeNewItem, nextUid } from './inventory.js';
 import { LIMITS } from '../limits.js';
-import {
-  ITEM_CLIDS, UNIT_TRAIT_CLID, findAllunitsArray, looksLikeSkill, rosterRemovalBlocker, unitUidStart,
-} from './unit.js';
+import { fieldOff, removalBlocker } from './model.js';
+import { UNIT_TRAIT_CLID, looksLikeSkill, rosterRemovalBlocker } from './unit.js';
 
 const inRange = (v, [lo, hi]) => Number.isInteger(v) && v >= lo && v <= hi;
 
@@ -47,13 +46,23 @@ export function setUnitFlags(body, comp, newFlags) {
   return spliceBytes(body, comp.flags_off, comp.flags_off + comp.flags_width, encodeVarint(newFlags | 0));
 }
 
-export function setUnitPersonality(body, comp, newValue) {
-  if (!PERSONALITY_VALUES.includes(newValue)) throw new Error(`unknown personality '${newValue}'`);
-  if (comp.personality_off == null)
-    throw new Error(`${comp.name}: has no personality to change (adding one isn't supported)`);
-  const oldLen = encodeString(comp.personality).length;
-  return spliceBytes(body, comp.personality_off, comp.personality_off + oldLen, encodeString(newValue));
+// String fields (personality, title, overrideUnitClass) are re-encoded in place.
+function setStringField(body, comp, key, value) {
+  const off = comp[`${key}_off`];
+  if (off == null) throw new Error(`${comp.name}: ${key} not located`);
+  return spliceBytes(body, off, off + encodeString(comp[key]).length, encodeString(value));
 }
+
+export function setUnitPersonality(body, comp, value) {
+  if (!PERSONALITY_VALUES.includes(value)) throw new Error(`unknown personality '${value}'`);
+  return setStringField(body, comp, 'personality', value);
+}
+
+// title holds the counter id whose title the unit carries (e.g. BoarsKilled
+// → "the Pigs Bane"), or null for none.
+export const setUnitTitle = (body, comp, counterId) => setStringField(body, comp, 'title', counterId || null);
+
+export const setOverrideUnitClass = (body, comp, value) => setStringField(body, comp, 'overrideUnitClass', value);
 
 // =========================================================
 //  UPGRADES (stat bonuses)
@@ -96,19 +105,17 @@ export function setLearntSkills(body, comp, skills) {
 //  RESET BUILD (in-game respec)
 // =========================================================
 // Refund usedAp + usedUpg into aptitude, zero both counters, wipe upgrades
-// and learntSkills. The in-place writes land before the splice so their
-// offsets are still valid. The refund is skipped when the new aptitude
-// would change width or leave the parser's range.
+// and learntSkills. aptitude / usedAptitudePoints / usedUpgrades come after
+// the upgrades and learntSkills fields, so they're rewritten first (later
+// offsets) and the earlier lists spliced last. The refund is skipped when the
+// new aptitude would leave the game's range.
 export function resetCompanionBuild(body, comp) {
-  if (comp.upgrades_lp1_off == null || comp.skills_end_off == null)
-    throw new Error(`${comp.name}: upgrades/learntSkills not located`);
   const refund = comp.usedAp + comp.usedUpg;
   const newAp = comp.ap + refund;
-  const refundSkipped = refund > 0 &&
-    (varintWidth(newAp) !== varintWidth(comp.ap) || !inRange(newAp, LIMITS.unitAptitude));
-  if (refund && !refundSkipped) writeVarintInPlace(body, comp.ap_off, newAp);
-  body[comp.usedAp_off] = 0;    // both ≤ 100, so always one byte
-  body[comp.usedUpg_off] = 0;
+  const refundSkipped = refund > 0 && !inRange(newAp, LIMITS.unitAptitude);
+  body = setVarint(body, comp.usedUpg_off, comp.usedUpg, 0);
+  body = setVarint(body, comp.usedAp_off, comp.usedAp, 0);
+  if (refund && !refundSkipped) body = setVarint(body, comp.ap_off, comp.ap, newAp);
   return {
     body: spliceBytes(body, comp.upgrades_lp1_off, comp.skills_end_off, new Uint8Array([0x01, 0x01])),
     refund, refundSkipped, newAp: refundSkipped ? comp.ap : newAp,
@@ -117,16 +124,17 @@ export function resetCompanionBuild(body, comp) {
 
 export const baseClassOf = kind => BASE_CLASS.get(kind);
 
-// Null every inline equipment slot. Reverse order so earlier offsets stay
-// valid while later slots are spliced.
+// Empty every equipment slot that can safely be emptied (later slots first,
+// so earlier offsets stay valid). Returns what was cleared and what was kept.
 export function clearCompanionEquipment(body, comp) {
-  const cleared = [];
-  for (const s of [...comp.slots].reverse()) {
-    if (s.kind !== 'new') continue;
-    body = spliceBytes(body, s.start_off, s.next_off, new Uint8Array([0x00]));
-    cleared.unshift(`${s.slot} (${s.item_kind})`);
+  const cleared = [], kept = [];
+  for (const sl of [...comp.slots].reverse()) {
+    if (sl.kind !== 'new') continue;
+    if (slotBlocked(comp, sl)) { kept.unshift(sl.slot); continue; }
+    body = spliceBytes(body, sl.start_off, sl.next_off, new Uint8Array([0x00]));
+    cleared.unshift(`${sl.slot} (${sl.item_kind})`);
   }
-  return { body, cleared };
+  return { body, cleared, kept };
 }
 
 // =========================================================
@@ -146,51 +154,33 @@ export const rewriteEquipmentKind = (body, slot, newKind) =>
 // =========================================================
 //  TRAITS + PROFESSIONS
 // =========================================================
-function writeTraitCount(body, post, delta) {
-  const [n_p1] = readVarint(body, post.traits_lp1_off);
-  const next = n_p1 + delta;
-  if (next - 1 > LIMITS.traitEntries) throw new Error(`more than ${LIMITS.traitEntries} traits`);
-  if (varintWidth(next) !== varintWidth(n_p1)) throw new Error('trait count would change width');
-  writeVarintInPlace(body, post.traits_lp1_off, next);
+// Change an array's element count (the count precedes the elements, so callers
+// splice elements first and the count last).
+function setCount(body, off, delta) {
+  const [np1] = readVarint(body, off);
+  return setVarint(body, off, np1, np1 + delta);
+}
+
+// Why a trait entry can't be removed from this unit, or null.
+export function traitRemovalBlocker(comp, t) {
+  if (t.isRef) return null;                                   // a bare reference: the trait lives elsewhere
+  const b = removalBlocker(comp.model, t.start_off, t.next_off);
+  if (!b) return null;
+  return b.obj.cls === 'st.Unit' ? 'it holds another unit that is referenced elsewhere'
+    : 'the trait is referenced elsewhere in the save';
 }
 
 export function removeTrait(body, comp, traitKind) {
   const post = comp.post;
-  if (!post) throw new Error(`${comp.name}: traits not located`);
   const t = post.traits.find(x => x.kind === 'new' && x.trait_kind === traitKind);
   if (!t) throw new Error(`${comp.name}: trait '${traitKind}' not present`);
-  if (t.hasEmbeddedUnit) throw new Error(`${comp.name}: '${traitKind}' links to another unit — removal refused`);
-  writeTraitCount(body, post, -1);   // count precedes the trait: offsets stay valid
-  return spliceBytes(body, t.start_off, t.next_off, new Uint8Array(0));
+  const why = traitRemovalBlocker(comp, t);
+  if (why) throw new Error(`${comp.name}: can't remove '${traitKind}' — ${why}`);
+  body = spliceBytes(body, t.start_off, t.next_off, new Uint8Array(0));
+  return setCount(body, post.traits_lp1_off, -1);
 }
 
-// Largest uid preceding a known class CLID. New objects get max + 1.
-const UID_CLIDS = [...ITEM_CLIDS.keys(), UNIT_TRAIT_CLID, '916a', '35fd', '7f80', '35a3'].map(clidBytes);
-export function maxObservedUid(body) {
-  const view = viewOf(body);
-  let maxUid = 0;
-  for (const clid of UID_CLIDS) {
-    for (const o of findAll(body, clid)) {
-      let uid;
-      if (o >= 5 && body[o - 5] === 0x80) uid = view.getInt32(o - 4, true);
-      else if (o >= 1 && body[o - 1] < 0x80) uid = body[o - 1];
-      else continue;
-      if (uid > maxUid) maxUid = uid;
-    }
-  }
-  return maxUid;
-}
-
-// For a partially parsed trait list: does a new st.UnitTrait with this kind
-// appear in the unreadable region? Conservative — the region also holds the
-// linked unit's own traits, so a hit there refuses too.
-export function hiddenTraitMayExist(body, post, traitKind) {
-  const name = encodeString(traitKind);
-  const pat = concatBytes([clidBytes(UNIT_TRAIT_CLID), new Uint8Array([0x01]), name]);
-  return indexOfBytes(body, pat, post.insertAt, Math.min(body.length, post.insertAt + 200_000)) >= 0;
-}
-
-function encodeTraitRef(uid, traitKind) {
+function encodeTrait(uid, traitKind) {
   return concatBytes([
     encodeVarint(uid),
     clidBytes(UNIT_TRAIT_CLID),
@@ -202,21 +192,13 @@ function encodeTraitRef(uid, traitKind) {
 
 export function addTrait(body, comp, traitKind) {
   const post = comp.post;
-  if (!post) throw new Error(`${comp.name}: traits not located`);
   if (post.traits.some(t => t.kind === 'new' && t.trait_kind === traitKind))
     throw new Error(`${comp.name}: trait '${traitKind}' already present`);
-  if (post.partial && hiddenTraitMayExist(body, post, traitKind))
-    throw new Error(`${comp.name}: may already have '${traitKind}' among the traits after the linked unit, which can't be read — adding refused`);
-  const uid = maxObservedUid(body) + 1;
-  if (uid > 0x7fffffff - 1) throw new Error('no free object uid available');
-  const blob = encodeTraitRef(uid, traitKind);
-  // Insert before an embedded-unit trait so it stays last (its end is found
-  // by job/jobsLevel/crewJob following it), or at the first uncertain trait
-  // of a partially parsed list.
-  const embedded = post.traits.find(t => t.hasEmbeddedUnit);
-  const at = post.partial ? post.insertAt : embedded ? embedded.start_off : post.traits_end_off;
-  writeTraitCount(body, post, +1);
-  return { body: spliceBytes(body, at, at, blob), uid, size: blob.length };
+  if (post.declaredTraits >= LIMITS.traitEntries) throw new Error(`${comp.name}: more than ${LIMITS.traitEntries} traits`);
+  const uid = nextUid(comp.model);
+  const blob = encodeTrait(uid, traitKind);
+  body = spliceBytes(body, post.traits_end_off, post.traits_end_off, blob);
+  return { body: setCount(body, post.traits_lp1_off, +1), uid, size: blob.length };
 }
 
 // Profession level lives in the trait's level and/or jobsLevel[name].
@@ -238,18 +220,14 @@ export function patchProfession(body, comp, name, level) {
 // =========================================================
 //  ROSTER REMOVAL
 // =========================================================
-// Splice the unit out of allUnits and decrement the length prefix. A unit
-// ends exactly where the next unit's uid begins.
-export function removeUnit(body, comps, comp) {
-  const blocker = rosterRemovalBlocker(body, comps, comp);
-  if (blocker) throw new Error(`${comp.name}: can't remove — ${blocker}`);
-  const arr = findAllunitsArray(body, comps);
-  const idx = arr.members.findIndex(m => m.name_off === comp.name_off);
-  const start = unitUidStart(body, comp.name_off - 3);
-  const end = unitUidStart(body, arr.members[idx + 1].name_off - 3);
-  // Unit first: the length prefix precedes it and may change width.
-  const out = spliceBytes(body, start, end, new Uint8Array(0));
-  return spliceBytes(out, arr.len_off, arr.len_off + arr.len_width, encodeVarint(arr.count));
+// Drop the unit's entry from ent.Player.allUnits. Refused when anything else
+// in the save still refers to the unit.
+export function removeUnit(body, comp) {
+  const why = rosterRemovalBlocker(comp);
+  if (why) throw new Error(`${comp.name}: can't remove — ${why}`);
+  const m = comp.model;
+  body = spliceBytes(body, comp.roster.start, comp.roster.end, new Uint8Array(0));
+  return setCount(body, fieldOff(m.player, 'allUnits'), -1);
 }
 
 // =========================================================
@@ -262,17 +240,22 @@ export function equipNewItem(body, comp, slotName, kind, { level = 1, quality = 
   if (s.kind !== 'null') throw new Error(`${comp.name}.${slotName}: slot is not empty`);
   const subclass = itemSubclassFor(kind);
   if (!subclass) throw new Error(`${kind}: this item kind can't be created`);
-  const uid = maxObservedUid(body) + 1;
-  if (uid > 0x7fffffff - 1) throw new Error('no free object uid available');
+  const uid = nextUid(comp.model);
   return { body: spliceBytes(body, s.start_off, s.next_off, encodeNewItem(uid, kind, subclass, { level, quality })), uid };
 }
 
-// Empty an equipment slot. The item is dropped from the save, so this is
-// refused when its uid is referenced anywhere else.
+// Why an equipped item can't be taken off, or null. A slot holding a bare
+// reference can always be emptied; one holding the item's definition can't
+// if the item is referenced elsewhere (it would be dropped from the save).
+export function slotBlocked(comp, s) {
+  if (s.kind !== 'new' || s.isRef) return null;
+  return removalBlocker(comp.model, s.start_off, s.next_off) ? 'the item is referenced elsewhere in the save' : null;
+}
+
 export function unequipItem(body, comp, slotName) {
   const s = comp.slots.find(x => x.slot === slotName);
   if (!s || s.kind !== 'new') throw new Error(`${comp.name}.${slotName}: no item to remove`);
-  if (uidReferencedElsewhere(body, s.uid, s.start_off))
-    throw new Error(`${comp.name}.${slotName}: ${s.item_kind} is referenced elsewhere in the save — removal refused`);
+  const why = slotBlocked(comp, s);
+  if (why) throw new Error(`${comp.name}.${slotName}: ${why} — removal refused`);
   return spliceBytes(body, s.start_off, s.next_off, new Uint8Array([0x00]));
 }

@@ -6,16 +6,17 @@ import { el, option } from '../dom.js';
 import {
   ITEM_CATEGORIES, addableItems, isGear, itemCategory, itemQualityMax, itemSubclassFor,
 } from '../catalog.js';
-import { anyWidthRange, capped, GAME, inPlaceIntRange, LIMITS } from '../limits.js';
+import { anyWidthRange, capped, GAME, LIMITS } from '../limits.js';
+import { slotRemovalBlocker } from '../save/inventory.js';
 import { changedValue, checkbox, intInput } from './fields.js';
 import { picker } from './picker.js';
 import { itemGroups, itemOption } from './options.js';
 
 export class InventoryView extends HTMLElement {
-  // inv: from findInventories; refs: uid → occurrences (uidOccurrences)
-  bind(inv, refs) {
+  // inv: from findInventories; model: the save model (for removal checks)
+  bind(inv, model) {
     this.inv = inv;
-    this.refs = refs;
+    this.model = model;
     this.render();
   }
 
@@ -61,15 +62,14 @@ export class InventoryView extends HTMLElement {
               { ...attrs, data: { ...attrs.data, field: 'quality' }, 'aria-label': 'quality', title: 'Quality: 0 = base, 1–3 = stars' }));
     }
     const qty = s ? s.qty : 1;
-    // Entries without an XOR copy keep their stored size.
-    const range = s && s.encOff == null ? inPlaceIntRange(qty, [1, LIMITS.quantity[1]]) : anyWidthRange([1, LIMITS.quantity[1]]);
+    const range = anyWidthRange([1, LIMITS.quantity[1]]);
     return intInput(qty, range, { ...attrs, data: { ...attrs.data, field: 'qty' }, 'aria-label': 'quantity', title: 'Quantity' });
   }
 
   itemRow(s) {
     const kind = s.item.item_kind;
     const o = itemOption(kind);
-    const referenced = (this.refs.get(s.item.uid) || 0) > 1 || s.item.uid < 0x80;
+    const referenced = !!slotRemovalBlocker(this.model, s);
     const rm = checkbox(false, { data: { role: 'inv-remove', slot: String(s.index), name: kind }, disabled: referenced });
     const row = el('tr', { data: { search: `${o.text} ${kind} ${o.hint}`.toLowerCase(), category: itemCategory(kind) } },
       el('td', null, el('span', { class: `item-name ${o.cls}`, text: o.text, title: `${kind} · slot ${s.index + 1}` }),

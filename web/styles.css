@@ -337,3 +337,4 @@ table.inv tbody tr:hover { background: rgba(201,165,92,.04); }
   table.equip tfoot td:nth-child(2), table.equip tfoot td:nth-child(5) { display: none; }
   .picker-btn .picker-hint { display: none; }
 }
+.unit .title-text { color: var(--accent); font: italic 14px var(--serif); }

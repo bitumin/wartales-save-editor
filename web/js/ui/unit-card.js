@@ -3,7 +3,7 @@
 
 import { el, option } from '../dom.js';
 import {
-  ALL_TREE_SKILLS, BASE_STATS, KNOWN_FLAGS_MASK, PERSONALITY_VALUES, RECRUITABLE_CLASSES,
+  ALL_TREE_SKILLS, BASE_STATS, KNOWN_FLAGS_MASK, PERSONALITY_VALUES, RECRUITABLE_CLASSES, TITLES, titleText,
   TRAIT_OPTIONS, UNIT_FLAG_BITS, UNIT_FLAG_NAMES, UNIT_RANK_NAMES, className, classTree,
   isPassiveSkill, itemName, itemOptionsFor, itemQualityMax, itemsForSlot, personalityName,
   skillName, traitName,
@@ -11,7 +11,7 @@ import {
 import { anyWidthRange, capped, GAME, LIMITS } from '../limits.js';
 import { varintWidth } from '../codec.js';
 import { sumUpgrades } from '../save/unit.js';
-import { UNIT_INT_FIELDS } from '../save/unit-edit.js';
+import { UNIT_INT_FIELDS, slotBlocked, traitRemovalBlocker } from '../save/unit-edit.js';
 import { chipEditor, pendingChips } from './chips.js';
 import { changedValue, checkbox, field, intInput, trackedSelect } from './fields.js';
 import { picker } from './picker.js';
@@ -23,7 +23,7 @@ const GAME_CAP = { level: GAME.unitLevel };
 const STAT_SHORT = { Strength: 'STR', Dexterity: 'DEX', Constitution: 'CON', Willpower: 'WIL', Movement: 'MOV', CritHitPercent: 'CRIT %' };
 
 export class UnitCard extends HTMLElement {
-  // ctx: { removalBlocker: string|null, open: bool, refs: uid → occurrences }
+  // ctx: { removalBlocker: string|null, open: bool, model }
   bind(comp, ctx) {
     this.comp = comp;
     this.ctx = ctx;
@@ -39,10 +39,13 @@ export class UnitCard extends HTMLElement {
     const details = el('details', { class: 'unit', open: this.ctx.open });
     const summary = el('summary', null,
       el('span', { class: 'name', text: c.name }),
+      c.title ? el('span', { class: 'title-text', text: titleText(c.title, c.woman), title: `Title (${c.title})` }) : null,
       el('span', { class: 'kind', text: c.kind ? className(c.kind) : '—', title: c.kind }),
       el('span', { class: 'lvl', text: `Lv ${c.level}` }),
       c.woman ? el('span', { class: 'tag', text: '♀', title: 'female' }) : null,
       c.is_prisoner ? el('span', { class: 'tag prisoner', text: 'prisoner' }) : null,
+      c.where === 'camp' ? el('span', { class: 'tag', text: 'in camp', title: 'Lives in the camp, not on the roster' }) : null,
+      c.where === 'tavern' ? el('span', { class: 'tag', text: 'tavern', title: 'Works in the tavern' }) : null,
       el('span', { class: 'badge edits', hidden: true }));
     details.append(summary, el('div', { class: 'unit-body' },
       el('div', { class: 'unit-col' }, this.renderIdentity(), this.renderProgress(), this.renderStats(), this.renderSkills()),
@@ -61,15 +64,21 @@ export class UnitCard extends HTMLElement {
     const note = el('p', { class: 'hint warn-text', hidden: true,
       text: "Not a recruitable class; the game may not support it on party members. Test the save." });
     cls.addEventListener('change', () => { note.hidden = RECRUITABLE_CLASSES.has(cls.value) || cls.value === cls.dataset.orig; });
-    const pers = c.personality == null
-      ? trackedSelect([option('', c.post?.partial ? '(unreadable)' : '(none)')], '', { disabled: true, title: c.post?.partial
-          ? "Can't be read for this unit: its data embeds another unit's (e.g. a relationship partner)"
-          : "This unit has no personality; adding one isn't supported" })
-      : trackedSelect(PERSONALITY_VALUES.map(v => option(v, personalityName(v))), c.personality, { data: { role: 'personality' } });
-    return el('div', { class: 'grid g3 identity' },
+    const pers = trackedSelect([
+      c.personality ? null : option('', '(none)'),
+      ...PERSONALITY_VALUES.map(v => option(v, personalityName(v))),
+    ], c.personality || '', { data: { role: 'personality' } });
+    const title = trackedSelect([
+      option('', '(no title)'),
+      ...TITLES.map(t => option(t.id, `${c.woman ? t.titleWoman : t.title}`)),
+      c.title && !TITLES.some(t => t.id === c.title) ? option(c.title, c.title) : null,
+    ], c.title || '', { data: { role: 'title' } });
+    title.title = 'Personal title. In-game it is earned through a counter, e.g. "the Pigs Bane" for 10 boars killed in one battle.';
+    return el('div', { class: 'grid g4 identity' },
       el('label', { class: 'field span2' }, el('span', { class: 'field-label', text: 'Class' }), cls, note),
       field('Rank', trackedSelect(UNIT_RANK_NAMES.map((n, i) => option(String(i), n)), String(c.rank), { data: { role: 'rank' } })),
-      field('Personality', pers));
+      field('Personality', pers),
+      el('label', { class: 'field span2' }, el('span', { class: 'field-label', text: 'Title' }), title));
   }
 
   renderProgress() {
@@ -155,7 +164,7 @@ export class UnitCard extends HTMLElement {
     const num = f => s[`${f}_off`] == null ? el('span', { class: 'muted', text: '—' })
       : f === 'level' ? this.levelInput(s.level, { data: { role: 'equip', slot: s.slot, field: 'level' }, 'aria-label': `${s.slot} level` })
       : this.qualityInput(s.quality, s.item_kind, { data: { role: 'equip', slot: s.slot, field: 'quality' }, 'aria-label': `${s.slot} quality` });
-    const referenced = (this.ctx.refs?.get(s.uid) || 0) > 1 || s.uid < 0x80;
+    const referenced = !!slotBlocked(this.comp, s);
     const unequip = el('label', { class: 'x-toggle', title: referenced
         ? "This item is referenced elsewhere in the save, so it can't be removed safely" : 'Remove this item from the slot' },
       checkbox(false, { data: { role: 'unequip', slot: s.slot }, disabled: referenced }), '×');
@@ -200,8 +209,6 @@ export class UnitCard extends HTMLElement {
   renderProfessions() {
     const post = this.comp.post;
     if (!post) return null;
-    if (post.partial) return this.section('Professions', el('p', { class: 'muted small',
-      text: "Profession levels and personality can't be read for this unit: its data embeds another unit's (e.g. a relationship partner). They're kept as they are." }));
     const traits = new Map(post.traits.filter(t => t.kind === 'new').map(t => [t.trait_kind, t]));
     const jobs = new Map(post.jobsLevel.map(j => [j.job, j]));
     const names = new Set([...jobs.keys(), ...[...traits].filter(([, t]) => t.level > 0 || t.xp > 0).map(([n]) => n)]);
@@ -220,14 +227,11 @@ export class UnitCard extends HTMLElement {
     if (!post) return el('p', { class: 'warn', text: 'Traits could not be located for this unit.' });
     const items = post.traits.filter(t => t.kind === 'new').map(t => ({
       id: t.trait_kind,
-      locked: t.hasEmbeddedUnit ? 'Links to another unit; removing it would corrupt the save' : null,
+      locked: traitRemovalBlocker(this.comp, t) ? `Can't be removed: ${traitRemovalBlocker(this.comp, t)}` : null,
     }));
-    const hidden = post.partial ? post.declaredTraits - post.traits.length : 0;
     return this.section('Traits',
       chipEditor({ items, groups: TRAIT_OPTIONS, label: traitName, role: 'trait',
-        max: LIMITS.traitEntries - hidden, placeholder: 'Add a trait…', onChange: () => this.changed() }),
-      hidden > 0 ? el('p', { class: 'muted small', text: `+${hidden} more trait${hidden === 1 ? '' : 's'} stored after the linked unit `
-        + "can't be read, so they aren't shown. They're kept as they are; adding and removing the traits above is safe." }) : null);
+        max: LIMITS.traitEntries, placeholder: 'Add a trait…', onChange: () => this.changed() }));
   }
 
   renderFlags() {
@@ -265,14 +269,14 @@ export class UnitCard extends HTMLElement {
   collect() {
     const c = this.comp;
     const q = role => [...this.querySelectorAll(`[data-role="${role}"]`)];
-    const n = c.key.slice(c.key.lastIndexOf('#') + 1);
-    const out = { key: c.key, name: c.name, label: n === '1' ? c.name : `${c.name} (${n})` };
+    const out = { key: c.key, name: c.name, label: this.ctx.sameName ? `${c.name} (#${c.idx})` : c.name };
     let any = false;
     const set = (k, v) => { out[k] = v; any = true; };
 
     const cls = changedValue(q('class')[0]); if (cls) set('class', cls);
     const rank = changedValue(q('rank')[0]); if (rank !== undefined) set('rank', Number(rank));
     const pers = q('personality')[0]; const pv = pers && changedValue(pers); if (pv) set('personality', pv);
+    const ti = q('title')[0]; const tv = ti && changedValue(ti); if (tv !== undefined) set('title', tv || null);
 
     const gather = (role, keyOf) => {
       const m = {};

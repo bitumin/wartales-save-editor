@@ -256,3 +256,12 @@ export function itemCategory(kind) {
   if (['Component', 'Miscellaneous', 'Antiquity'].some(t => chain.includes(t))) return 'Materials';
   return 'Other';
 }
+
+// Personal titles ("the Pigs Bane"): the unit's title field holds the id of
+// the counter that grants it.
+export { TITLES } from './gamedata.js';
+import { TITLES as _TITLES } from './gamedata.js';
+export const titleText = (id, woman = false) => {
+  const t = _TITLES.find(x => x.id === id);
+  return t ? (woman ? t.titleWoman : t.title) : id ? humanize(id) : '';
+};
