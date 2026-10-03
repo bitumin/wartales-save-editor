@@ -178,17 +178,17 @@ export class UnitCard extends HTMLElement {
     const post = this.comp.post;
     const items = post.traits.filter(t => t.kind === 'new').map(t => ({
       id: t.trait_kind,
-      locked: t.hasEmbeddedUnit ? 'Links to another unit; removing it would corrupt the save'
-        : post.partial ? 'Trait list only partly parsed' : null,
+      locked: t.hasEmbeddedUnit ? 'Links to another unit; removing it would corrupt the save' : null,
     }));
+    const hidden = post.partial ? post.declaredTraits - post.traits.length : 0;
     return [
       el('h3', { text: 'Traits' }),
       chipEditor({
-        items, groups: TRAIT_OPTIONS, label: traitName, role: 'trait', max: LIMITS.traitEntries,
-        placeholder: 'Add a trait…', onChange: () => this.changed(),
-        disabledReason: post.partial ? 'This unit has a relationship trait that embeds another unit and could not be fully parsed. '
-          + 'Adding or removing traits is disabled; profession levels are still editable.' : null,
+        items, groups: TRAIT_OPTIONS, label: traitName, role: 'trait',
+        max: LIMITS.traitEntries - hidden, placeholder: 'Add a trait…', onChange: () => this.changed(),
       }),
+      hidden > 0 ? el('p', { class: 'muted small', text: `+${hidden} more trait${hidden === 1 ? '' : 's'} stored after the linked unit `
+        + "can't be read, so they aren't shown. They're kept as they are; adding and removing the traits above is safe." }) : null,
     ];
   }
 

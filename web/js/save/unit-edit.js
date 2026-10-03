@@ -3,7 +3,7 @@
 // so callers must re-enumerate).
 
 import {
-  clidBytes, concatBytes, encodeString, encodeVarint, findAll, readVarint, spliceBytes,
+  clidBytes, concatBytes, encodeString, encodeVarint, findAll, indexOfBytes, readVarint, spliceBytes,
   varintWidth, viewOf, writeVarintInPlace,
 } from '../codec.js';
 import { BASE_CLASS, PERSONALITY_VALUES } from '../catalog.js';
@@ -162,10 +162,10 @@ function writeTraitCount(body, post, delta) {
 
 export function removeTrait(body, comp, traitKind) {
   const post = comp.post;
-  if (!post || post.partial) throw new Error(`${comp.name}: traits not fully parsed — removal refused`);
+  if (!post) throw new Error(`${comp.name}: traits not located`);
   const t = post.traits.find(x => x.kind === 'new' && x.trait_kind === traitKind);
   if (!t) throw new Error(`${comp.name}: trait '${traitKind}' not present`);
-  if (t.hasEmbeddedUnit) throw new Error(`${comp.name}: '${traitKind}' inlines another unit — removal refused`);
+  if (t.hasEmbeddedUnit) throw new Error(`${comp.name}: '${traitKind}' links to another unit — removal refused`);
   writeTraitCount(body, post, -1);   // count precedes the trait: offsets stay valid
   return spliceBytes(body, t.start_off, t.next_off, new Uint8Array(0));
 }
@@ -187,6 +187,15 @@ export function maxObservedUid(body) {
   return maxUid;
 }
 
+// For a partially parsed trait list: does a new st.UnitTrait with this kind
+// appear in the unreadable region? Conservative — the region also holds the
+// linked unit's own traits, so a hit there refuses too.
+export function hiddenTraitMayExist(body, post, traitKind) {
+  const name = encodeString(traitKind);
+  const pat = concatBytes([clidBytes(UNIT_TRAIT_CLID), new Uint8Array([0x01]), name]);
+  return indexOfBytes(body, pat, post.insertAt, Math.min(body.length, post.insertAt + 200_000)) >= 0;
+}
+
 function encodeTraitRef(uid, traitKind) {
   return concatBytes([
     encodeVarint(uid),
@@ -199,16 +208,19 @@ function encodeTraitRef(uid, traitKind) {
 
 export function addTrait(body, comp, traitKind) {
   const post = comp.post;
-  if (!post || post.partial) throw new Error(`${comp.name}: traits not fully parsed — adding refused`);
+  if (!post) throw new Error(`${comp.name}: traits not located`);
   if (post.traits.some(t => t.kind === 'new' && t.trait_kind === traitKind))
     throw new Error(`${comp.name}: trait '${traitKind}' already present`);
+  if (post.partial && hiddenTraitMayExist(body, post, traitKind))
+    throw new Error(`${comp.name}: may already have '${traitKind}' among the traits after the linked unit, which can't be read — adding refused`);
   const uid = maxObservedUid(body) + 1;
   if (uid > 0x7fffffff - 1) throw new Error('no free object uid available');
   const blob = encodeTraitRef(uid, traitKind);
-  // Insert before an embedded-unit (Relationship) trait so it stays last:
-  // its end is found by job/jobsLevel/crewJob following it directly.
+  // Insert before an embedded-unit trait so it stays last (its end is found
+  // by job/jobsLevel/crewJob following it), or at the first uncertain trait
+  // of a partially parsed list.
   const embedded = post.traits.find(t => t.hasEmbeddedUnit);
-  const at = embedded ? embedded.start_off : post.traits_end_off;
+  const at = post.partial ? post.insertAt : embedded ? embedded.start_off : post.traits_end_off;
   writeTraitCount(body, post, +1);
   return { body: spliceBytes(body, at, at, blob), uid, size: blob.length };
 }

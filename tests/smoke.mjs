@@ -16,6 +16,7 @@ import { scanResources, findTeamInventory } from '../web/js/save/resources.js';
 import { enumerateCompanions, rosterRemovalBlocker, sumUpgrades } from '../web/js/save/unit.js';
 import { findProgress, findWanted } from '../web/js/save/world.js';
 import { applyEdits, packAndVerify } from '../web/js/save/apply.js';
+import { hiddenTraitMayExist } from '../web/js/save/unit-edit.js';
 
 const dir = process.argv[2] || path.resolve(import.meta.dirname, '..');
 const files = fs.readdirSync(dir).filter(f => f.endsWith('.dat') && f !== 'hlboot.dat').sort();
@@ -58,9 +59,9 @@ for (const f of files) {
                  flags: c.flags ^ (1 << UNIT_FLAG_BITS.HideHelmet) };
     if (c.upgrades) cp.stats = { Strength: sumUpgrades(c, 'Strength') + 1 };
     if (c.personality) cp.personality = PERSONALITY_VALUES.find(p => p !== c.personality);
-    if (c.post && !c.post.partial) {
+    if (c.post) {
       const have = new Set(c.post.traits.map(t => t.trait_kind));
-      cp.traitAdd = [allTraits.find(t => !have.has(t))];
+      cp.traitAdd = [allTraits.find(t => !have.has(t) && !/^Tavern/.test(t) && (!c.post.partial || !hiddenTraitMayExist(body, c.post, t)))];
       const rm = c.post.traits.find(t => t.kind === 'new' && !t.hasEmbeddedUnit && t.level <= 0);
       if (rm) cp.traitRemove = [rm.trait_kind];
       const job = c.post.jobsLevel[0];

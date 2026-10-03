@@ -257,7 +257,7 @@ const ITEM_FIELD_SKIPPERS = {
   refNull:    (body, p) => body[p] === 0 ? p + 1 : null,
 };
 
-function parseItemRef(body, off) {
+export function parseItemRef(body, off) {
   if (off >= body.length) return null;
   if (body[off] === 0x00) return { kind: 'null', next_off: off + 1 };
   const r = tryReadVarint(body, off); if (!r) return null;
@@ -427,10 +427,15 @@ function skipNewUnit(body, clidOff) {
   }
 }
 
-// salary, traits, job, jobsLevel, crewJob. When a trait in the middle of
-// the array can't be parsed (an embedded unit whose end can't be pinned),
-// the parsed-so-far traits are returned with `partial: true`; byte-shifting
-// trait/jobsLevel edits must be refused for such units.
+// salary, traits, job, jobsLevel, crewJob.
+//
+// When the walk breaks down (an embedded unit whose end was mis-pinned or
+// couldn't be pinned), only the traits before the first uncertain one are
+// trustworthy. The result then has `partial: true`, `traits` holds that
+// prefix plus the uncertain trait itself (flagged `endUnknown`, when its
+// header parsed), and `insertAt` is where the uncertain trait starts. Traits
+// in the prefix can be removed and new ones inserted at `insertAt`; nothing
+// after it (other traits, jobsLevel, personality) is known.
 export function findCompanionPostEquipment(body, slots) {
   if (slots.length !== EQUIPMENT_SLOT_NAMES.length) return null;
   let p = slots[slots.length - 1].next_off;
@@ -445,17 +450,26 @@ export function findCompanionPostEquipment(body, slots) {
   const traits_p1 = rv[0]; p = rv[1];
   if (!(traits_p1 >= 0 && traits_p1 <= LIMITS.traitEntries + 1)) return null;
   const traits = [];
-  const base = { baseSalary, baseSalary_off, dueSalary, dueSalary_off, traits, traits_lp1_off };
+  const base = { baseSalary, baseSalary_off, dueSalary, dueSalary_off, traits_lp1_off,
+                 declaredTraits: traits_p1 - 1 };
+  const partial = failAt => {
+    const emb = traits.findIndex(t => t.hasEmbeddedUnit);
+    const kept = emb >= 0 ? traits.slice(0, emb + 1) : traits;
+    if (emb >= 0) kept[emb] = { ...kept[emb], endUnknown: true };
+    const insertAt = emb >= 0 ? kept[emb].start_off : failAt;
+    return { ...base, partial: true, traits: kept, insertAt, traits_end_off: insertAt, jobsLevel: [], crewJob: null };
+  };
   for (let i = 0; i < traits_p1 - 1; i++) {
     const t = parseTraitRef(body, p);
-    if (!t) return { ...base, partial: true, traits_end_off: p, jobsLevel: [], crewJob: null };
+    if (!t) return partial(p);
     t.start_off = p;
     traits.push(t); p = t.next_off;
   }
   const traits_end_off = p;
-  const jl = parseJobAndLevels(body, p, false); if (!jl) return null;
-  const crewJob = parseTraitRef(body, jl.next_off); if (!crewJob) return null;
-  return { ...base, partial: false, traits_end_off,
+  const jl = parseJobAndLevels(body, p, false);
+  const crewJob = jl && parseTraitRef(body, jl.next_off);
+  if (!crewJob) return traits.some(t => t.hasEmbeddedUnit) ? partial(p) : null;
+  return { ...base, partial: false, traits, traits_end_off, insertAt: null,
            job: jl.job, jobsLevel: jl.jobsLevel, jl_lp1_off: jl.jl_lp1_off, crewJob };
 }
 
