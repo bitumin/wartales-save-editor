@@ -14,6 +14,7 @@ export const LIMITS = {
   upgradeValue:   [-1000, 1000],
   upgradeEntries: 19,          // st.Unit.upgrades length (count+1 must be ≤ 20)
   traitEntries:   29,          // st.Unit.traits length (count+1 must be ≤ 30)
+  skillEntries:   29,          // st.Unit.learntSkills length (count+1 must be ≤ 30)
   traitLevel:     [-1, 100],
   traitXp:        [0, 10_000_000],
   jobLevel:       [0, 100],

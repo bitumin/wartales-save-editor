@@ -1,10 +1,19 @@
-// Game catalogs and enum tables. Names come from hlboot.dat (the game's
-// bytecode) and from values observed in real saves.
+// Game catalogs and enum tables. Enum layouts come from hlboot.dat (the
+// game's bytecode); names and id lists from gamedata.js, which is generated
+// from the game's data files by tools/extract-gamedata.mjs.
 
-// [internal item kind, label]. ActionPoint is shown in-game as Valour.
+import {
+  ALL_CLASSES, ALL_TRAITS, CLASS_NAMES, CLASS_TREES, ITEM_NAMES, ITEM_TYPES, ITEM_TYPE_PARENTS,
+  SKILLS, TRAIT_NAMES,
+} from './gamedata.js';
+
+// [internal item kind, label]. ActionPoint is shown in-game as Valour. The
+// last group are DLC / late-game currencies, listed only when the save has them.
 export const RESOURCES = [
   ['Gold', 'Gold'], ['Influence', 'Influence'], ['Happiness', 'Happiness'],
   ['ActionPoint', 'Valour'], ['Discovery', 'Discovery'], ['Knowledge', 'Knowledge'],
+  ...['SeaLordsReputation', 'PitToken', 'E2Manpower', 'E2Materials', 'E2Supply']
+    .map(id => [id, ITEM_NAMES[id] || id]),
 ];
 export const RESOURCE_LABEL = Object.fromEntries(RESOURCES);
 
@@ -51,152 +60,95 @@ export const EQUIPMENT_SLOT_NAMES = [
   'trinket0','trinket1','trinket2','trinket3',
 ];
 
-// Curated trait list for the add-trait dropdown. Names sourced from
-// hlboot.dat's TraitKind enum + observed trait_kind strings in saves.
-// Tavern-NPC traits, opaque relationship traits, and class kinds are
-// intentionally excluded.
-export const TRAIT_OPTIONS = [
-  ['Personality (positive)', [
-    'Brave','Smart','Confident','Stoic','Cautious','Lucky','Robust','HardSkin',
-    'Colossus','Vivid','EagleEyed','GreatVitality','Glorious','Resilient',
-    'Sociable','Worker','Volunteer','Glouton','Methodic','Attentive','Sniper',
-    'Instinctive','Lone','Merciful','Protector','ShieldLover','Opportunist',
-    'Savior','Gourmand',
-  ]],
-  ['Personality (negative)', [
-    'Sickly','Unlucky','Slacker','Depressive','Bloodthirsty','Tyrannical',
-    'Masochist','Squinting','Superstitious','Maniac','Megalomaniac','Allergic',
-    'Addict','Heartless','Misanthropic','HotTempered','Bitter','Desperate',
-    'Agoraphobic','Nyctophobic','Grumpy','Bootleg','RiskPremium','Delicate',
-    'Pretending','Snorer','Stupid','BadLoser','Disrespectful','Mistrustful',
-  ]],
-  ['Specialist', [
-    'TwoHandedSpecialist','OneHandedSpecialist',
-  ]],
-  ['Profession (leveled)', [
-    'Tinkerer','Alchemist','Blacksmith','Cook','Miner','Woodcutter','Thief',
-    'Hunter','Fisherman','Trapper','Bard','Scholar',
-  ]],
-  ['Lore / Special', [
-    'BoarRaised','BardBorn','DisciplinedTracker','DeadDrunk','OarsmenChief',
-    'Horsy','AnimalOwner','Collector','EnemyBurned','LycanLiker','LycanHater',
-    'RogueApothecary','GosenbergLover','AlazarLover','EdoranLover','HaragLover',
-    'DeathDefying','FormerIncompetent','Orthodoxe','BaneOfSeas',
-  ]],
-];
+// ---------------------------------------------------------------------------
+// Display names. The save stores internal ids, which often differ from what
+// the game shows (Laborious is "Stocky", Collector is "Cautious", Cautious is
+// "Reckless"), so the editor shows the in-game name and keeps the id visible.
+const nameOr = (map, id) => map[id] || id;
+export const traitName = id => nameOr(TRAIT_NAMES, id);
+export const className = id => nameOr(CLASS_NAMES, id);
+export const itemName = id => nameOr(ITEM_NAMES, id);
+export const skillName = id => SKILLS[id]?.[0] || id;
+export const isPassiveSkill = id => SKILLS[id]?.[1] === 1;
+export const personalityName = id => TRAIT_NAMES[id] || id.replace(/^Pers/, '');
+const byName = nameFn => (a, b) => nameFn(a).localeCompare(nameFn(b));
 
-// Curated item-kind lists per equipment subclass. Filtered to drop
-// NPC-only (Beast/Spe/Skill), starting/base placeholders, and oil/status
-// status-effect names that share the prefix. Sourced from hlboot.dat.
-export const EQUIPMENT_OPTIONS = {
-  Weapon: [
-    // 2H Axes
-    'Axe2HUncoCraftT1','Axe2HUncoCraftT2','Axe2HUncoCraftT3','Axe2HUncoCraftT4',
-    'Axe2HRareCraftT5','Axe2HRareSkelmar','Axe2HRarePit1',
-    'Axe2HUncoInquisition','Axe2HUncoOutlaws','Axe2HUncoRoyalKnights',
-    'Axe2HCommonCompanions','Axe2HCommonTrackers',
-    'Axe2HLegendaryChampion19','Axe2HLegendaryCraftIR2','Axe2HLegendaryInquisition',
-    'Axe2HLegendaryLegion','Axe2HLegendaryRuin8',
-    // 1H Axes
-    'AxeUncoCraftT1','AxeUncoCraftT2','AxeUncoCraftT3','AxeUncoCraftT4',
-    'AxeRareCraftT5','AxeRareCompanion',
-    // Swords
-    'SwordUncoCraftT1','SwordUncoCraftT2','SwordUncoCraftT3','SwordUncoCraftT4',
-    'SwordRareCraftT5','SwordRareGuard','SwordRareInquisition','SwordRarePirates',
-    'SwordUncoCompanion','SwordRareFugitive02','SwordRareFugitive19',
-    'SwordRareSkelmar','SwordRarePit1',
-    // Daggers
-    'DaggerUncoCraftT1','DaggerUncoCraftT2','DaggerUncoCraftT3','DaggerUncoCraftT4',
-    'DaggerRareCraftT5',
-    // Maces 1H/2H
-    'MaceUncoCraftT1','MaceUncoCraftT2','MaceUncoCraftT3','MaceUncoCraftT4',
-    'MaceRareCraftT5',
-    'Mace2HUncoCraftT1','Mace2HUncoCraftT2','Mace2HUncoCraftT3','Mace2HUncoCraftT4',
-    'Mace2HRareCraftT5',
-    // Polearms
-    'PolearmUncoCraftT1','PolearmUncoCraftT2','PolearmUncoCraftT3','PolearmUncoCraftT4',
-    'PolearmRareCraftT5',
-    'Polearm2HUncoCraftT1','Polearm2HUncoCraftT2','Polearm2HUncoCraftT3','Polearm2HUncoCraftT4',
-    'Polearm2HRareCraftT5',
-    // Bows
-    'BowUncoCraftT1','BowUncoCraftT2','BowUncoCraftT3','BowUncoCraftT4',
-    'BowRareCraftT5','BowUncoCompanions','BowUncoDeserters',
-    // Crossbows
-    'CrossbowUncoCraftT1','CrossbowUncoCraftT2','CrossbowUncoCraftT3','CrossbowUncoCraftT4',
-    'CrossbowRareCraftT5',
-    // Fists
-    'FistUncoCraftT1','FistUncoCraftT2','FistUncoCraftT3','FistUncoCraftT4',
-    'FistRareCraftT5',
-    // Censers
-    'CenserUncoCraftT1','CenserUncoCraftT2','CenserUncoCraftT3',
-    'CenserRareCraftT4','CenserRareCraftT5','CenserUncoCompanions',
-    'CenserUncoInquisition','CenserUncoRoyalKnights','CenserCommonAlazar',
-    'CenserCommonOutlaws','CenserRareTrackers',
-    'CenserLegendaryArenaA2','CenserLegendaryRuinsA2',
-  ],
-  Armor: [
-    'LightArmorUncoCraftT1','LightArmorUncoCraftT2','LightArmorUncoCraftT3','LightArmorUncoCraftT4',
-    'LightArmorRareCraftT5','LightArmorUncoCompanions','LightArmorRareCompanions',
-    'LightArmorUncoInquisition','LightArmorUncoOutlaws','LightArmorUncoTrackers',
-    'MediumArmorUncoCraftT1','MediumArmorUncoCraftT2','MediumArmorUncoCraftT3','MediumArmorUncoCraftT4',
-    'MediumArmorRareCraftT5','MediumArmorUncoCompanions','MediumArmorRareCompanions',
-    'MediumArmorUncoInquisition','MediumArmorUncoOutlaws','MediumArmorUncoRoyalKnights',
-    'HeavyArmorUncoCraftT1','HeavyArmorUncoCraftT2','HeavyArmorUncoCraftT3','HeavyArmorUncoCraftT4',
-    'HeavyArmorRareCraftT5','HeavyArmorUncoCompanions','HeavyArmorRareCompanion',
-    'HeavyArmorUncoInquisition','HeavyArmorUncoLegion','HeavyArmorUncoRoyalKnights',
-  ],
-  Helmet: [
-    'LightHelmetUncoCraftT1','LightHelmetUncoCraftT2','LightHelmetUncoCraftT3','LightHelmetUncoCraftT4',
-    'LightHelmetRareCraftT5','LightHelmetUncoCompanions','LightHelmetRareCompanions',
-    'LightHelmetUncoInquisition','LightHelmetUncoOutlaws','LightHelmetUncoTrackers',
-    'MediumHelmetUncoCraftT1','MediumHelmetUncoCraftT2','MediumHelmetUncoCraftT3','MediumHelmetUncoCraftT4',
-    'MediumHelmetRareCraftT5','MediumHelmetUncoCompanions','MediumHelmetRareCompanions',
-    'HeavyHelmetUncoCraftT1','HeavyHelmetUncoCraftT2','HeavyHelmetUncoCraftT3','HeavyHelmetUncoCraftT4',
-    'HeavyHelmetRareCraftT5','HeavyHelmetUncoInquisition','HeavyHelmetUncoLegion',
-    'HeavyHelmetUncoRoyalKnights',
-  ],
-  // "Item" subclass with prefix-keyed buckets — the right list for a slot
-  // depends on what's already there (BackAcc vs BeltAcc vs throwing item).
-  Item_BackAcc: [
-    'BackAccAlchemyResources','BackAccBehediteCompass','BackAccBlacksmithQuality',
-    'BackAccBlacksmithResources','BackAccBushHammer','BackAccCookingPot',
-    'BackAccCookResources','BackAccErkeshetTool','BackAccGreyMass',
-    'BackAccHookAndLine','BackAccLogger','BackAccMiner','BackAccPickaxe',
-    'BackAccPillow','BackAccProsperity','BackAccScholarMap',
-    'BackAccScholarResources','BackAccSecondProfession','BackAccThiefStealNoPrison',
-    'BackAccThiefTools','BackAccTinkererResources','BackAccTrapperResources',
-    'BackAccTrapperTools','BackAccUrashuNecklace','BackAccWeavingTool',
-    'BackAccWoodLogger','BackAccWoodResources',
-  ],
-  Item_BeltAcc: [
-    'BackAccGoldsmithPliers','BeltAccAllyAdjacent','BeltAccAntiBoarding',
-    'BeltAccBaseActionOnly','BeltAccBallista','BeltAccBarbs','BeltAccBlessing',
-    'BeltAccBoarding','BeltAccCriticalChance','BeltAccCritBonus','BeltAccCritDmg',
-    'BeltAccGoldTeeth','BeltAccGoldsmithPliers','BeltAccGuardian','BeltAccHumanTorch',
-    'BeltAccMudGuard','BeltAccProtection1','BeltAccProtection2',
-    'BeltAccPushDistance','BeltAccSupport','BeltAccSwordmanGloves',
-    'BeltAccTrapperBook','BeltAccLegendaryArenaTrophy',
-  ],
-  Item_Throw: [
-    'ThrowingKnifeT2','ThrowingKnifeT3','ThrowingKnifeT4','ThrowingKnifeT5',
-    'AxeThrowT2','AxeThrowT3','AxeThrowT4','AxeThrowT5',
-  ],
+// ---------------------------------------------------------------------------
+// Traits offered in the add-trait picker: every trait in the game except
+// those that need data a plain trait entry can't carry (relationship traits
+// point at another unit) and personalities (edited separately).
+const TRAIT_EXCLUDED = new Set(['Relationship', 'Cold']);
+const PROFESSIONS = ['Alchemist', 'Bard', 'Blacksmith', 'Brewer', 'Cook', 'Fisherman', 'Miner',
+  'Scholar', 'Thief', 'Tinkerer', 'Trapper', 'Woodcutter'];
+const CREW_JOBS = ['CrewFisherman', 'Gunner', 'OarsmenChief', 'Pilot', 'Watchman'];
+const STORY_TRAITS = ['ActivistSinger', 'AlazarLover', 'AnimalOwner', 'Apostat', 'BaneOfSeas', 'BardBorn',
+  'Betrayed', 'BoarRaised', 'CareerChange', 'DeadDrunk', 'DeathDefying', 'DisciplinedTracker',
+  'EdoranLover', 'EnemyBurned', 'EsmaDamnedSoul', 'EsmaSecond', 'FormerIncompetent', 'Freed',
+  'FreeFromGunbald', 'FreeFromHeleth', 'GosenbergLover', 'GunbaldEnemy', 'GunbaldSoulmate',
+  'HaragLover', 'HelethEnemy', 'HelethSoulmate', 'Horsy', 'Infected', 'LuckyBandit', 'LycanHater',
+  'LycanLiker', 'MasterExterminator', 'Orthodoxe', 'PeopleHero', 'PeopleProtector', 'Pet',
+  'PopularSinger', 'ReformedCharacter', 'RogueApothecary', 'SisbertBereaved', 'SkelmarHate',
+  'SonOfTrader', 'Trustworthy', 'WarBard', 'Werewolf', 'WolfKiller'];
+const isTavernTrait = id => /^Tavern/.test(id) || id === 'Inkeeper';
+
+export const PROFESSION_TRAITS = new Set(PROFESSIONS);
+
+export const TRAIT_OPTIONS = (() => {
+  const all = ALL_TRAITS.filter(id => !TRAIT_EXCLUDED.has(id) && !id.startsWith('Pers'));
+  const known = new Set(all);
+  const pick = ids => ids.filter(id => known.has(id));
+  const special = new Set([...PROFESSIONS, ...CREW_JOBS, ...STORY_TRAITS]);
+  const groups = [
+    ['Traits', all.filter(id => !special.has(id) && !isTavernTrait(id))],
+    ['Professions', pick(PROFESSIONS)],
+    ['Story & special', pick(STORY_TRAITS)],
+    ['Ship crew', pick(CREW_JOBS)],
+    ['Tavern staff (DLC)', all.filter(isTavernTrait)],
+  ];
+  return groups.map(([g, ids]) => [g, ids.sort(byName(traitName))]).filter(([, ids]) => ids.length);
+})();
+
+// ---------------------------------------------------------------------------
+// Item kinds offered when swapping an equipped item. Only items of the same
+// family as the current one are offered, so the serialized item subclass
+// (Weapon / Armor / Helmet / Item — each with its own field layout) never
+// changes. Shields are Armor-subclass items in the left hand, so they and the
+// Item-subclass accessories match on their exact type.
+const typeChain = type => {
+  const out = [];
+  for (let t = type; t && !out.includes(t); t = ITEM_TYPE_PARENTS[t]) out.push(t);
+  return out;
 };
-
-// Curated list to offer for an equipped item, by its subclass. Within the
-// Item subclass the prefix of the current kind selects the bucket.
-export function itemOptionsForSlot(currentSubclass, currentKind) {
-  if (currentSubclass === 'Weapon') return EQUIPMENT_OPTIONS.Weapon;
-  if (currentSubclass === 'Armor')  return EQUIPMENT_OPTIONS.Armor;
-  if (currentSubclass === 'Helmet') return EQUIPMENT_OPTIONS.Helmet;
-  if (currentSubclass === 'Item') {
-    if (currentKind?.startsWith('BackAcc')) return EQUIPMENT_OPTIONS.Item_BackAcc;
-    if (currentKind?.startsWith('BeltAcc')) return EQUIPMENT_OPTIONS.Item_BeltAcc;
-    if (currentKind?.startsWith('Throwing') || currentKind?.startsWith('AxeThrow'))
-      return EQUIPMENT_OPTIONS.Item_Throw;
-  }
-  return null;     // subclass we don't curate (Tool, BrewBarrel, Consumable)
+const FAMILY_ROOTS = ['Weapon', 'Helmet', 'Armor'];
+function itemFamily(type) {
+  const chain = typeChain(type);
+  if (chain.includes('AnimalArmor')) return null;
+  return FAMILY_ROOTS.find(r => chain.includes(r)) || null;
 }
+const EXACT_TYPE_SWAPS = new Set(['Shield', 'LeftHand', 'BeltAccessory', 'BackPackAccessory', 'AnimalAccessory', 'Trinket']);
+const NPC_ONLY = /Beast|Skill|Spe\d/;
+
+const familyCache = new Map();
+export function itemOptionsFor(currentKind) {
+  const type = ITEM_TYPES[currentKind];
+  if (!type) return null;
+  const family = itemFamily(type);
+  const key = family ? `f:${family}` : EXACT_TYPE_SWAPS.has(type) ? `t:${type}` : null;
+  if (!key) return null;
+  if (!familyCache.has(key)) {
+    const groups = new Map();
+    for (const [id, t] of Object.entries(ITEM_TYPES)) {
+      if (NPC_ONLY.test(id)) continue;
+      if (family ? itemFamily(t) !== family : t !== type) continue;
+      if (!groups.has(t)) groups.set(t, []);
+      groups.get(t).push(id);
+    }
+    familyCache.set(key, [...groups].sort(([a], [b]) => a.localeCompare(b))
+      .map(([t, ids]) => [t, ids.sort(byName(itemName))]));
+  }
+  return familyCache.get(key);
+}
+
 
 // Player-recruitable classes — every `kind` you can find on a companion you
 // hire at the inn / recruit via events, grouped by weapon archetype. The
@@ -222,3 +174,9 @@ export const STARTER_CLASSES = [
 export const BASE_CLASS = new Map(
   STARTER_CLASSES.flatMap(([, ids]) => ids.map(k => [k, ids[0]])));
 export const RECRUITABLE_CLASSES = new Set(BASE_CLASS.keys());
+
+// Class picker groups: recruitable classes by weapon, then every other class
+// in the game (enemy / faction / story classes) sorted by name.
+export const OTHER_CLASSES = ALL_CLASSES.filter(id => !RECRUITABLE_CLASSES.has(id)).sort(byName(className));
+export const classTree = id => CLASS_TREES[id] || [];
+export const ALL_TREE_SKILLS = Object.keys(SKILLS).sort(byName(skillName));

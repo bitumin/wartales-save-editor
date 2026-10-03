@@ -1,6 +1,6 @@
 # Wartales Save Editor
 
-A browser-based editor for Wartales `.dat` saves: resources, Wanted status, path progress, party members (class, rank, personality, level/xp/aptitude, stat bonuses, equipment, professions, traits, unit flags, reset build, roster removal) and the team inventory. Saves are read, patched and re-signed entirely client-side; nothing is uploaded.
+A browser-based editor for Wartales `.dat` saves: resources (including Reputation, Fame and other DLC currencies when present), Wanted status, path progress, party members (any class, rank, personality, level/xp/aptitude, stat bonuses, learnt skills, equipment, professions, traits, unit flags, reset build, roster removal) and the team inventory. Traits, classes, skills and items are shown with their in-game English names. Saves are read, patched and re-signed entirely client-side; nothing is uploaded.
 
 Live: https://wartales-save-editor.pages.dev
 
@@ -21,7 +21,8 @@ web/
   index.html, styles.css
   js/main.js            feature check + entry
   js/codec.js           container, cipher, signature, varint/string primitives
-  js/catalog.js         game enums and curated lists (classes, traits, items, flags)
+  js/catalog.js         game enums, pickers and display-name helpers
+  js/gamedata.js        generated: in-game names, class trees, item types
   js/limits.js          value ranges shared by parsers and inputs
   js/save/resources.js  resources + team inventory
   js/save/unit.js       party unit parsing (progression, upgrades, equipment, traits)
@@ -32,6 +33,8 @@ web/
 tests/
   smoke.mjs             parse, edit and verify every save in a folder
   check-imports.mjs     every relative import / href resolves
+tools/
+  extract-gamedata.mjs  regenerate web/js/gamedata.js from the game's res.pak
 ```
 
 ### How edits are made safely
@@ -39,6 +42,14 @@ tests/
 - Fields stored as hxbit varints take 1 byte for 0–127 and 5 bytes otherwise. In-place edits must keep the width, so inputs are limited accordingly (and to the parser's sanity ranges). Fields that are re-encoded (class, flags, personality, stat bonuses, traits, item kinds) are spliced and the unit is re-located afterwards.
 - Units are identified by name plus ordinal among same-named units.
 - Every download is re-packed, re-parsed and checked field by field before it's offered; on any mismatch nothing is downloaded.
+
+### Game data
+
+`web/js/gamedata.js` is generated from the installed game (`data.cdb` and `lang/export_en.xml` inside `res.pak`). Regenerate it after a game update:
+
+```bash
+node tools/extract-gamedata.mjs "<Wartales install dir>/res.pak"
+```
 
 ### Tests
 

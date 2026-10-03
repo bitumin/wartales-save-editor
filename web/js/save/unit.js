@@ -121,7 +121,7 @@ export function findCompanionBlock(body, nameOff, searchLimit = 1500) {
 // =========================================================
 //  UPGRADES BLOCK — overrideUnitClass + upgrades + learntSkills + status + skillLevels
 // =========================================================
-const looksLikeSkill = s => !!s && s.length >= 2 && s.length <= 30 && /^[A-Za-z][A-Za-z0-9_]*$/.test(s);
+export const looksLikeSkill = s => !!s && s.length >= 2 && s.length <= 30 && /^[A-Za-z][A-Za-z0-9_]*$/.test(s);
 
 // PArray<PSerializable<st.Status>>: uid + (new: CLID + body | existing: nothing).
 function skipStatusArray(body, p) {
@@ -198,7 +198,7 @@ function tryParseUpgradesBlock(body, off, originOff) {
   const upgrades_end_off = cur;
   const rk = tryReadVarint(body, cur); if (!rk) return null;
   const sk_lp1 = rk[0]; cur = rk[1];
-  if (!(sk_lp1 >= 1 && sk_lp1 <= 30)) return null;
+  if (!(sk_lp1 >= 1 && sk_lp1 <= LIMITS.skillEntries + 1)) return null;
   const learntSkills = [];
   for (let i = 0; i < sk_lp1 - 1; i++) {
     const rs = tryReadString(body, cur); if (!rs) return null;

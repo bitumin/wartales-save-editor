@@ -3,7 +3,7 @@
 
 import { el } from '../dom.js';
 import { unpack } from '../codec.js';
-import { RESOURCES, RESOURCE_LABEL } from '../catalog.js';
+import { RESOURCES, RESOURCE_LABEL, itemName } from '../catalog.js';
 import { inPlaceIntRange, LIMITS } from '../limits.js';
 import { findTeamInventory, scanResources } from '../save/resources.js';
 import { enumerateCompanions, rosterRemovalBlocker } from '../save/unit.js';
@@ -180,8 +180,8 @@ class WartalesEditor extends HTMLElement {
     const count = el('span', { class: 'muted small' });
     const filter = el('input', { type: 'search', placeholder: 'Filter by name…', 'aria-label': 'filter inventory' });
     const onlyChanged = el('input', { type: 'checkbox' });
-    const tbody = el('tbody', null, inv.map(e => el('tr', { data: { name: e.name.toLowerCase() } },
-      el('td', { class: 'name', text: e.name }),
+    const tbody = el('tbody', null, inv.map(e => el('tr', { data: { name: `${itemName(e.name)} ${e.name}`.toLowerCase() } },
+      el('td', { class: 'name' }, itemName(e.name), itemName(e.name) === e.name ? null : el('span', { class: 'muted small', text: ` ${e.name}` })),
       el('td', null, intInput(e.qty, inPlaceIntRange(e.qty, LIMITS.quantity),
         { data: { role: 'inv', id: String(e.id), name: e.name }, 'aria-label': `${e.name} quantity` })),
       el('td', { class: 'muted mono', text: `0x${e.id.toString(16)}` }))));

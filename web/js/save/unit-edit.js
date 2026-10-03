@@ -8,7 +8,9 @@ import {
 } from '../codec.js';
 import { BASE_CLASS, PERSONALITY_VALUES } from '../catalog.js';
 import { LIMITS } from '../limits.js';
-import { ITEM_CLIDS, UNIT_TRAIT_CLID, findAllunitsArray, rosterRemovalBlocker, unitUidStart } from './unit.js';
+import {
+  ITEM_CLIDS, UNIT_TRAIT_CLID, findAllunitsArray, looksLikeSkill, rosterRemovalBlocker, unitUidStart,
+} from './unit.js';
 
 const inRange = (v, [lo, hi]) => Number.isInteger(v) && v >= lo && v <= hi;
 
@@ -80,6 +82,17 @@ export function setUpgradeTotal(body, comp, attr, total) {
   if (!inRange(total, LIMITS.upgradeValue)) throw new Error(`${comp.name}.${attr}: ${total} out of range`);
   const others = (comp.upgrades || []).filter(e => e.a !== attr);
   return rewriteUpgrades(body, comp, total === 0 ? others : [...others, { a: attr, base: true, v: total }]);
+}
+
+// learntSkills — PArray<String> right after upgrades. Rewritten whole.
+export function setLearntSkills(body, comp, skills) {
+  if (comp.upgrades_end_off == null || comp.skills_end_off == null)
+    throw new Error(`${comp.name}: learnt skills not located`);
+  if (skills.length > LIMITS.skillEntries) throw new Error(`${comp.name}: more than ${LIMITS.skillEntries} skills`);
+  const bad = skills.find(s => !looksLikeSkill(s));
+  if (bad) throw new Error(`${comp.name}: '${bad}' is not a valid skill id`);
+  const blob = concatBytes([encodeVarint(skills.length + 1), ...skills.map(encodeString)]);
+  return spliceBytes(body, comp.upgrades_end_off, comp.skills_end_off, blob);
 }
 
 // =========================================================

@@ -9,7 +9,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { unpack, varintWidth } from '../web/js/codec.js';
-import { RESOURCES, TRAIT_OPTIONS, PERSONALITY_VALUES, UNIT_FLAG_BITS } from '../web/js/catalog.js';
+import {
+  ALL_TREE_SKILLS, RESOURCES, TRAIT_OPTIONS, PERSONALITY_VALUES, UNIT_FLAG_BITS, itemOptionsFor,
+} from '../web/js/catalog.js';
 import { scanResources, findTeamInventory } from '../web/js/save/resources.js';
 import { enumerateCompanions, rosterRemovalBlocker, sumUpgrades } from '../web/js/save/unit.js';
 import { findProgress, findWanted } from '../web/js/save/world.js';
@@ -66,6 +68,12 @@ for (const f of files) {
     }
     const w = c.slots.find(s => s.kind === 'new' && s.level_off != null);
     if (w) cp.equip = [{ slot: w.slot, field: 'level', val: nudge(w.level, 0, 1e6) }];
+    const swap = c.slots.find(s => s.kind === 'new' && itemOptionsFor(s.item_kind));
+    if (swap) cp.equipKinds = { [swap.slot]: itemOptionsFor(swap.item_kind).flatMap(([, ids]) => ids).find(id => id !== swap.item_kind) };
+    if (c.learntSkills) {
+      cp.skillAdd = [ALL_TREE_SKILLS.find(s => !c.learntSkills.includes(s))];
+      if (c.learntSkills.length) cp.skillRemove = [c.learntSkills[0]];
+    }
     edited.add(c.key);
     return cp;
   };

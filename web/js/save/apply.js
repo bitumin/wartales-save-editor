@@ -8,7 +8,8 @@
 //   companions: [{ key, name, class?, resetBuild?, ints?: {field: v}, rank?,
 //                  stats?: {attr: total}, traitAdd?: [], traitRemove?: [],
 //                  equipKinds?: {slot: kind}, equip?: [{slot, field, val}],
-//                  professions?: {name: level}, flags?, personality?, remove? }],
+//                  skillAdd?: [], skillRemove?: [], professions?: {name: level},
+//                  flags?, personality?, remove? }],
 //   inventory:  [{ id, name, qty }],
 // }
 
@@ -19,7 +20,7 @@ import { enumerateCompanions, sumUpgrades } from './unit.js';
 import {
   addTrait, baseClassOf, clearCompanionEquipment, patchCompanionInt, patchCompanionRank,
   patchEquipmentInt, patchProfession, removeTrait, removeUnit, resetCompanionBuild,
-  rewriteClass, rewriteEquipmentKind, setUnitFlags, setUnitPersonality, setUpgradeTotal,
+  rewriteClass, rewriteEquipmentKind, setLearntSkills, setUnitFlags, setUnitPersonality, setUpgradeTotal,
 } from './unit-edit.js';
 import { WANTED_FIELDS, findProgress, findWanted, patchPathField, patchWantedField } from './world.js';
 
@@ -131,6 +132,14 @@ export function applyEdits(srcBody, edits) {
     for (const tn of cp.traitAdd || [])
       if (!splice(c => addTrait(body, c, tn), r => `${P}: trait ${tn} added (uid ${r.uid})`)) { lost = true; break; }
     if (lost) continue;
+
+    if (cp.skillAdd?.length || cp.skillRemove?.length) {
+      const drop = new Set(cp.skillRemove || []);
+      const have = comp.learntSkills || [];
+      const next = [...have.filter(s => !drop.has(s)), ...(cp.skillAdd || []).filter(s => !have.includes(s))];
+      const parts = [...(cp.skillAdd || []).map(s => `+${s}`), ...(cp.skillRemove || []).map(s => `−${s}`)];
+      if (!splice(c => setLearntSkills(body, c, next), () => `${P}: learnt skills ${parts.join(', ')}`)) continue;
+    }
 
     // Equipment kind swaps, later slots first so earlier offsets hold.
     const swaps = comp.slots
@@ -280,6 +289,9 @@ export async function packAndVerify(state, body, edits) {
       }
       for (const tn of cp.traitAdd || []) check(traits.has(tn), `${P}: trait ${tn} present`);
       for (const tn of cp.traitRemove || []) check(!traits.has(tn), `${P}: trait ${tn} gone`);
+      const skills = new Set(rt.learntSkills || []);
+      for (const s of cp.skillAdd || []) check(skills.has(s), `${P}: skill ${s} learnt`);
+      for (const s of cp.skillRemove || []) check(!skills.has(s), `${P}: skill ${s} gone`);
     }
   }
 
