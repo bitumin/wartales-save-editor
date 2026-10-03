@@ -40,7 +40,7 @@ tools/
 
 ### How edits are made safely
 
-- Fields stored as hxbit varints take 1 byte for 0–127 and 5 bytes otherwise. In-place edits must keep the width, so inputs are limited accordingly (and to the parser's sanity ranges). Fields that are re-encoded (class, flags, personality, stat bonuses, traits, item kinds) are spliced and the unit is re-located afterwards.
+- Integers are hxbit varints: 1 byte for 0–127, 5 bytes otherwise. A change that keeps the size is written in place; one that crosses 127/128 is re-encoded (spliced) and everything after it is re-located before the next edit. The exception is quantities stored without an XOR copy (Valour, some inventory slots), which keep their size. Class, flags, personality, stat bonuses, traits, skills and item kinds are always re-encoded.
 - Units are identified by name plus ordinal among same-named units.
 - Every download is re-packed, re-parsed and checked field by field before it's offered; on any mismatch nothing is downloaded.
 

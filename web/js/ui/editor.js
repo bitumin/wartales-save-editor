@@ -4,7 +4,7 @@
 import { el } from '../dom.js';
 import { unpack } from '../codec.js';
 import { RESOURCES, RESOURCE_LABEL } from '../catalog.js';
-import { capped, GAME, inPlaceIntRange, LIMITS } from '../limits.js';
+import { anyWidthRange, capped, GAME, inPlaceIntRange, LIMITS } from '../limits.js';
 import { scanResources } from '../save/resources.js';
 import { findInventories, uidOccurrences } from '../save/inventory.js';
 import { enumerateCompanions, rosterRemovalBlocker } from '../save/unit.js';
@@ -149,8 +149,8 @@ class WartalesEditor extends HTMLElement {
     const parts = [];
     if (resources.length) parts.push(el('div', { class: 'ov-block' }, el('h3', { text: 'Resources' }),
       el('div', { class: 'grid g4' }, resources.map(r =>
-        field(RESOURCE_LABEL[r.name], intInput(r.value, inPlaceIntRange(r.value, LIMITS.quantity),
-          { data: { role: 'resource', name: r.name }, title: `${r.name}` }))))));
+        field(RESOURCE_LABEL[r.name], intInput(r.value, r.form === 'null/c1' ? inPlaceIntRange(r.value, LIMITS.quantity) : anyWidthRange(LIMITS.quantity),
+          { data: { role: 'resource', name: r.name } }))))));
     if (w) {
       const f32 = { min: LIMITS.f32[0], max: LIMITS.f32[1] };
       parts.push(el('div', { class: 'ov-block' }, el('h3', { text: 'Wanted' }),
@@ -165,13 +165,13 @@ class WartalesEditor extends HTMLElement {
         el('thead', null, el('tr', null, el('th'), el('th', { text: 'Level' }), el('th', { text: 'XP' }))),
         el('tbody', null, paths.map(p => el('tr', null,
           el('th', null, p.path.replace(/^Path/, ''), p.completed ? el('span', { class: 'tag', text: 'done' }) : null),
-          el('td', null, intInput(p.level, inPlaceIntRange(p.level, capped(p.level, GAME.pathLevel, LIMITS.pathLevel)),
+          el('td', null, intInput(p.level, anyWidthRange(capped(p.level, GAME.pathLevel, LIMITS.pathLevel)),
             { data: { role: 'path', path: p.path, field: 'level' }, 'aria-label': `${p.path} level` })),
-          el('td', null, intInput(p.xp, inPlaceIntRange(p.xp, LIMITS.pathXp),
+          el('td', null, intInput(p.xp, anyWidthRange(LIMITS.pathXp),
             { data: { role: 'path', path: p.path, field: 'xp' }, 'aria-label': `${p.path} xp` }))))))));
     if (!parts.length) return null;
     return this.section('Troop', 'troop', el('div', { class: 'overview' }, parts),
-      el('p', { class: 'muted small', text: 'Hover a field to see its allowed range. Values under 128 are stored in one byte and stay within 0–127.' }));
+      el('p', { class: 'muted small', text: 'Hover a field to see its allowed range.' }));
   }
 
   unitsSection() {

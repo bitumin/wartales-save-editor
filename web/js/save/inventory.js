@@ -14,7 +14,7 @@
 import {
   clidBytes, clidHex, concatBytes, decodeResource, encodeResource, encodeString, encodeVarint,
   findAll, indexOfBytes, spliceBytes, textEncoder, tryReadString, tryReadVarint, varintWidth, viewOf,
-  writeVarintInPlace,
+  setVarint, writeVarintInPlace,
 } from '../codec.js';
 import { LIMITS } from '../limits.js';
 import { ITEM_CLIDS, parseItemRef } from './unit.js';
@@ -99,14 +99,15 @@ export const findInventory = (body, id) => findInventories(body).find(i => i.id 
 export function patchSlotQty(body, slot, qty) {
   if (!Number.isInteger(qty) || qty < 1 || qty > LIMITS.quantity[1])
     return { ok: false, reason: `${slot.item.item_kind}: quantity ${qty} out of range` };
-  if (varintWidth(qty) !== varintWidth(slot.qty)) return { ok: false, reason:
-    `${slot.item.item_kind}: ${slot.qty} → ${qty} would change the stored width — refused` };
-  writeVarintInPlace(body, slot.qtyOff, qty);
+  // Only entries with an XOR copy are seen at every size; ones without it
+  // keep their width.
+  if (slot.encOff == null && varintWidth(qty) !== varintWidth(slot.qty)) return { ok: false, reason:
+    `${slot.item.item_kind}: ${slot.qty} → ${qty} would change the stored width of an unprotected entry — refused` };
   if (slot.encOff != null) {
     body[slot.encOff] = 0x80;
-    viewOf(body).setUint32(slot.encOff + 1, encodeResource(qty), true);
+    viewOf(body).setUint32(slot.encOff + 1, encodeResource(qty), true);   // precedes qty
   }
-  return { ok: true };
+  return { ok: true, body: setVarint(body, slot.qtyOff, slot.qty, qty) };
 }
 
 // Subclass of a new item, from its type family. Only layouts seen in real

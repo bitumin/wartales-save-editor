@@ -48,16 +48,18 @@ for (const f of files) {
   const prog = findProgress(body);
 
   const edits = { resources: {}, wanted: {}, paths: [], companions: [], inventory: [], inventoryAdd: [] };
-  for (const r of res) edits.resources[r.name] = nudge(r.value, 0, 1e8);
+  // Values that cross the 1-byte / 5-byte boundary exercise re-encoding.
+  const cross = v => v < 128 ? 4321 : 77;
+  for (const r of res) edits.resources[r.name] = r.form === 'null/c1' ? nudge(r.value, 0, 127) : cross(r.value);
   if (wanted) Object.assign(edits.wanted, { current: wanted.current + 0.1, active: !wanted.active });
   const p0 = prog?.pathInfo.find(p => p.path);
-  if (p0) edits.paths.push({ path: p0.path, field: 'xp', val: nudge(p0.xp, 0, 1e7) });
+  if (p0) edits.paths.push({ path: p0.path, field: 'xp', val: cross(p0.xp) });
   // Inventories: change a stack, level up a piece of gear, remove one item,
   // and add a stackable plus a weapon into empty slots.
   const used = new Set();
   const pickSlot = pred => { for (const i of invs) for (const sl of i.slots) if (!sl.empty && !used.has(i.id + sl.index) && pred(sl, i)) { used.add(i.id + sl.index); return [i, sl]; } return []; };
-  const [si, stack] = pickSlot(sl => sl.item.subclass === 'Item' && nudge(sl.qty, 1, 1e8) !== sl.qty);
-  if (stack) edits.inventory.push({ inv: si.id, slot: stack.index, name: stack.item.item_kind, qty: nudge(stack.qty, 1, 1e8) });
+  const [si, stack] = pickSlot(sl => sl.item.subclass === 'Item' && sl.encOff != null);
+  if (stack) edits.inventory.push({ inv: si.id, slot: stack.index, name: stack.item.item_kind, qty: cross(stack.qty) });
   const [gi, gear] = pickSlot(sl => sl.item.level_off != null);
   if (gear) edits.inventory.push({ inv: gi.id, slot: gear.index, name: gear.item.item_kind, level: nudge(gear.item.level, 1, 15) });
   const [ri, rm] = pickSlot(sl => !uidReferencedElsewhere(body, sl.item.uid, sl.itemOff));
@@ -71,7 +73,7 @@ for (const f of files) {
   const allTraits = TRAIT_OPTIONS.flatMap(([, names]) => names);
   const edited = new Set();
   const pickEdits = c => {
-    const cp = { key: c.key, name: c.name, ints: { level: nudge(c.level), xp: nudge(c.xp, 0, 1e7) },
+    const cp = { key: c.key, name: c.name, ints: { level: nudge(c.level), xp: cross(c.xp) },
                  rank: c.rank === 3 ? 2 : 3,
                  flags: c.flags ^ (1 << UNIT_FLAG_BITS.HideHelmet) };
     if (c.upgrades) cp.stats = { Strength: sumUpgrades(c, 'Strength') + 1 };

@@ -4,7 +4,7 @@
 
 import {
   clidBytes, concatBytes, encodeString, encodeVarint, findAll, indexOfBytes, readVarint, spliceBytes,
-  varintWidth, viewOf, writeVarintInPlace,
+  setVarint, varintWidth, viewOf, writeVarintInPlace,
 } from '../codec.js';
 import { BASE_CLASS, PERSONALITY_VALUES, itemSubclassFor } from '../catalog.js';
 import { encodeNewItem, uidReferencedElsewhere } from './inventory.js';
@@ -28,11 +28,7 @@ export function patchCompanionInt(body, comp, field, newVal) {
   const range = UNIT_INT_FIELDS[field];
   if (!range) return { ok: false, reason: `${comp.name}: unknown field ${field}` };
   if (!inRange(newVal, range)) return { ok: false, reason: `${comp.name}.${field}: ${newVal} out of range` };
-  const cur = comp[field];
-  if (varintWidth(cur) !== varintWidth(newVal)) return { ok: false, reason:
-    `${comp.name}.${field}: ${cur} → ${newVal} would change the stored width — refused` };
-  writeVarintInPlace(body, comp[`${field}_off`], newVal);
-  return { ok: true };
+  return { ok: true, body: setVarint(body, comp[`${field}_off`], comp[field], newVal) };
 }
 
 export function patchCompanionRank(body, comp, newRank) {
@@ -141,10 +137,7 @@ export function patchEquipmentInt(body, slot, field, newVal) {
   if (off == null) return { ok: false, reason: `${slot.slot}.${field}: not available for ${slot.subclass}` };
   const range = field === 'quality' ? LIMITS.itemQuality : LIMITS.itemLevel;
   if (!inRange(newVal, range)) return { ok: false, reason: `${slot.slot}.${field}: ${newVal} out of range` };
-  if (varintWidth(slot[field]) !== varintWidth(newVal)) return { ok: false, reason:
-    `${slot.slot}.${field}: ${slot[field]} → ${newVal} would change the stored width — refused` };
-  writeVarintInPlace(body, off, newVal);
-  return { ok: true };
+  return { ok: true, body: setVarint(body, off, slot[field], newVal) };
 }
 
 export const rewriteEquipmentKind = (body, slot, newKind) =>
@@ -234,11 +227,12 @@ export function patchProfession(body, comp, name, level) {
   const trait = post.traits.find(t => t.kind === 'new' && t.trait_kind === name);
   const jl = post.jobsLevel.find(j => j.job === name);
   if (!trait && !jl) return { ok: false, reason: `${comp.name}: profession '${name}' not found` };
-  const targets = [trait && [trait.level, trait.level_off], jl && [jl.level, jl.level_off]].filter(Boolean);
-  if (targets.some(([cur]) => varintWidth(cur) !== varintWidth(level)))
-    return { ok: false, reason: `${comp.name}.${name}: width change refused` };
-  for (const [, off] of targets) writeVarintInPlace(body, off, level);
-  return { ok: true, old: jl?.level ?? trait.level };
+  // jobsLevel comes after the trait, so rewrite it first: a size change
+  // there doesn't move the trait's offset.
+  const targets = [trait && [trait.level, trait.level_off], jl && [jl.level, jl.level_off]]
+    .filter(Boolean).sort((a, b) => b[1] - a[1]);
+  for (const [cur, off] of targets) body = setVarint(body, off, cur, level);
+  return { ok: true, body, old: jl?.level ?? trait.level };
 }
 
 // =========================================================

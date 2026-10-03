@@ -41,11 +41,13 @@ export function applyEdits(srcBody, edits) {
   const ok  = msg => log.push({ ok: true, msg });
   const err = msg => log.push({ ok: false, msg });
   const report = (r, msg) => r.ok ? ok(msg) : err(r.reason);
+  // For patches that may re-encode (and so return a new body).
+  const take = (r, msg) => { if (r.ok) { body = r.body; ok(msg); } else err(r.reason); return r.ok; };
 
-  // 1. Resources (in place).
+  // 1. Resources. Each is re-located, since a size change shifts the body.
   for (const [name, val] of Object.entries(edits.resources)) {
     const r = patchResource(body, name, val);
-    report(r, `${RESOURCE_LABEL[name] || name}: ${r.old} → ${val}`);
+    take(r, `${RESOURCE_LABEL[name] || name}: ${r.old} → ${val}`);
   }
 
   // 2. Wanted (in place, fixed width).
@@ -56,14 +58,12 @@ export function applyEdits(srcBody, edits) {
       report(patchWantedField(body, w, key, val), `Wanted.${key}: ${w[key]} → ${val}`);
   }
 
-  // 3. Paths (in place).
-  if (edits.paths.length) {
+  // 3. Paths.
+  for (const { path, field, val } of edits.paths) {
     const prog = findProgress(body);
-    if (!prog) err('Progress block not located');
-    else for (const { path, field, val } of edits.paths) {
-      const r = patchPathField(body, prog, path, field, val);
-      report(r, `path ${path}.${field}: ${r.old} → ${val}`);
-    }
+    if (!prog) { err('Progress block not located'); break; }
+    const r = patchPathField(body, prog, path, field, val);
+    take(r, `path ${path}.${field}: ${r.old} → ${val}`);
   }
 
   // 4. Per-unit edits. Splicing edits re-locate the unit afterwards.
@@ -111,11 +111,14 @@ export function applyEdits(srcBody, edits) {
       }
     }
 
-    // In place.
+    // Scalar fields (re-encoded when the size changes, so re-locate).
     for (const [field, val] of Object.entries(cp.ints || {})) {
       if (comp[field] === val) continue;
-      report(patchCompanionInt(body, comp, field, val), `${P}.${field}: ${comp[field]} → ${val}`);
+      const old = comp[field];
+      if (!splice(c => { const r = patchCompanionInt(body, c, field, val); if (!r.ok) throw new Error(r.reason); return r.body; },
+                  () => `${P}.${field}: ${old} → ${val}`)) { comp = null; break; }
     }
+    if (!comp) continue;
     if (cp.rank != null && cp.rank !== comp.rank)
       report(patchCompanionRank(body, comp, cp.rank),
              `${P}.rank: ${UNIT_RANK_NAMES[comp.rank]} → ${UNIT_RANK_NAMES[cp.rank]}`);
@@ -154,17 +157,23 @@ export function applyEdits(srcBody, edits) {
       return b;
     }, () => swaps.map(s => `${P}.${s.slot}: ${s.item_kind} → ${cp.equipKinds[s.slot]}`).join('\n'))) continue;
 
-    // In place.
+    // Item levels / quality and profession levels (may re-encode).
+    const must = r => { if (!r.ok) throw new Error(r.reason); return r.body; };
     for (const { slot, field, val } of cp.equip || []) {
       const s = comp.slots.find(x => x.slot === slot && x.kind === 'new');
       if (!s) { err(`${P}.${slot}: no item equipped`); continue; }
       if (s[field] === val) continue;
-      report(patchEquipmentInt(body, s, field, val), `${P}.${slot}.${field}: ${s[field]} → ${val}`);
+      const old = s[field];
+      if (!splice(c => must(patchEquipmentInt(body, c.slots.find(x => x.slot === slot), field, val)),
+                  () => `${P}.${slot}.${field}: ${old} → ${val}`)) { lost = true; break; }
     }
+    if (lost) continue;
     for (const [name, lv] of Object.entries(cp.professions || {})) {
-      const r = patchProfession(body, comp, name, lv);
-      report(r, `${P}.${name}: ${r.old} → ${lv}`);
+      let old;
+      if (!splice(c => { const r = patchProfession(body, c, name, lv); old = r.old; return must(r); },
+                  () => `${P}.${name}: ${old} → ${lv}`)) { lost = true; break; }
     }
+    if (lost) continue;
 
     // Unequip, then equip new items into empty slots (each splices).
     for (const slot of cp.unequip || [])
@@ -214,12 +223,14 @@ export function applyEdits(srcBody, edits) {
   };
   for (const ip of edits.inventory) {
     if (ip.remove) continue;
-    const s = slotOf(findInventory(body, ip.inv), ip);
-    if (!s) { err(`${ip.name}: not found in ${ip.inv} slot ${ip.slot + 1}`); continue; }
-    if (ip.qty != null) report(patchSlotQty(body, s, ip.qty), `${ip.name}: ×${s.qty} → ×${ip.qty}`);
-    for (const field of ['level', 'quality'])
-      if (ip[field] != null) report(patchEquipmentInt(body, { ...s.item, slot: ip.name }, field, ip[field]),
-                                    `${ip.name}.${field}: ${s.item[field]} → ${ip[field]}`);
+    for (const field of ['qty', 'level', 'quality']) {
+      if (ip[field] == null) continue;
+      const s = slotOf(findInventory(body, ip.inv), ip);   // re-found: a size change shifts the body
+      if (!s) { err(`${ip.name}: not found in ${ip.inv} slot ${ip.slot + 1}`); break; }
+      if (field === 'qty') take(patchSlotQty(body, s, ip.qty), `${ip.name}: ×${s.qty} → ×${ip.qty}`);
+      else take(patchEquipmentInt(body, { ...s.item, slot: ip.name }, field, ip[field]),
+                `${ip.name}.${field}: ${s.item[field]} → ${ip[field]}`);
+    }
   }
   for (const ip of edits.inventory.filter(x => x.remove).sort((a, b) => b.slot - a.slot)) {
     const s = slotOf(findInventory(body, ip.inv), ip);

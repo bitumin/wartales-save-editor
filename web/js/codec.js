@@ -79,6 +79,18 @@ export function writeVarintInPlace(body, off, v) {
   body.set(encodeVarint(v), off);
 }
 
+// Replace the varint at `off` (currently `oldVal`) with `newVal`. Same
+// width: written in place and the same body is returned. Otherwise the bytes
+// are spliced and a new body is returned — offsets after `off` shift, so
+// callers must re-locate anything they hold.
+export function setVarint(body, off, oldVal, newVal) {
+  if (varintWidth(oldVal) === varintWidth(newVal)) {
+    writeVarintInPlace(body, off, newVal);
+    return body;
+  }
+  return spliceBytes(body, off, off + varintWidth(oldVal), encodeVarint(newVal));
+}
+
 export function encodeString(s) {
   if (s == null) return new Uint8Array([0]);
   const enc = textEncoder.encode(s);

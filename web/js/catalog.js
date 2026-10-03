@@ -64,13 +64,17 @@ export const EQUIPMENT_SLOT_NAMES = [
 // Display names. The save stores internal ids, which often differ from what
 // the game shows (Laborious is "Stocky", Collector is "Cautious", Cautious is
 // "Reckless"), so the editor shows the in-game name and keeps the id visible.
-const nameOr = (map, id) => map[id] || id;
+// Ids without an in-game name are split into words: MoraleSkill → "Morale Skill".
+export const humanize = id => id.replace(/_+/g, ' ')
+  .replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+  .replace(/([a-z])(\d)/g, '$1 $2').trim();
+const nameOr = (map, id) => map[id] || humanize(id);
 export const traitName = id => nameOr(TRAIT_NAMES, id);
 export const className = id => nameOr(CLASS_NAMES, id);
 export const itemName = id => nameOr(ITEM_NAMES, id);
-export const skillName = id => SKILLS[id]?.[0] || id;
+export const skillName = id => SKILLS[id]?.[0] || humanize(id);
 export const isPassiveSkill = id => SKILLS[id]?.[1] === 1;
-export const personalityName = id => TRAIT_NAMES[id] || id.replace(/^Pers/, '');
+export const personalityName = id => TRAIT_NAMES[id] || humanize(id.replace(/^Pers/, ''));
 const byName = nameFn => (a, b) => nameFn(a).localeCompare(nameFn(b));
 
 // ---------------------------------------------------------------------------

@@ -3,7 +3,7 @@
 // and `enc` an XOR-obfuscated copy of it.
 
 import {
-  decodeResource, encodeResource, findAll, textEncoder, viewOf, varintWidth,
+  RESOURCE_MAX, decodeResource, encodeResource, findAll, setVarint, textEncoder, viewOf, varintWidth,
 } from '../codec.js';
 import { RESOURCE_LABEL } from '../catalog.js';
 
@@ -80,12 +80,18 @@ export function scanResources(body, names) {
   return names.map(name => findResource(body, name)).filter(Boolean);
 }
 
+// Quantities with an XOR copy (xor5/c1 ↔ xor5/c5) may change size: the
+// copy is rewritten in place and the cache varint re-encoded. null/c1
+// entries (no copy, e.g. Valour) keep their width.
 export function patchResource(body, name, newVal) {
   const label = RESOURCE_LABEL[name] || name;
   const info = findResource(body, name);
   if (!info) return { ok: false, reason: `${label}: not found` };
-  if (!qtyFits(info, newVal)) return { ok: false, reason:
-    `${label}: ${info.value} → ${newVal} would change the stored width (${info.cacheWidth}B) — refused` };
-  writeQty(body, info, newVal);
-  return { ok: true, old: info.value };
+  if (!Number.isInteger(newVal) || newVal < 0 || newVal > RESOURCE_MAX) return { ok: false, reason: `${label}: ${newVal} out of range` };
+  if (qtyFits(info, newVal)) { writeQty(body, info, newVal); return { ok: true, body, old: info.value }; }
+  if (info.encOff == null) return { ok: false, reason:
+    `${label}: ${info.value} → ${newVal} would change the stored width of an unprotected entry — refused` };
+  body[info.encOff] = 0x80;
+  viewOf(body).setUint32(info.encOff + 1, encodeResource(newVal), true);   // precedes the cache
+  return { ok: true, body: setVarint(body, info.cacheOff, info.value, newVal), old: info.value };
 }

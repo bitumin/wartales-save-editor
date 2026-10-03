@@ -8,7 +8,7 @@ import {
   isPassiveSkill, itemName, itemOptionsFor, itemQualityMax, itemsForSlot, personalityName,
   skillName, traitName,
 } from '../catalog.js';
-import { anyWidthRange, capped, GAME, inPlaceIntRange, LIMITS } from '../limits.js';
+import { anyWidthRange, capped, GAME, LIMITS } from '../limits.js';
 import { varintWidth } from '../codec.js';
 import { sumUpgrades } from '../save/unit.js';
 import { UNIT_INT_FIELDS } from '../save/unit-edit.js';
@@ -74,7 +74,7 @@ export class UnitCard extends HTMLElement {
     const c = this.comp;
     return el('div', { class: 'grid g5' }, INT_FIELDS.map(([f, label]) => {
       const parser = UNIT_INT_FIELDS[f];
-      const r = inPlaceIntRange(c[f], GAME_CAP[f] ? capped(c[f], GAME_CAP[f], parser) : parser);
+      const r = anyWidthRange(GAME_CAP[f] ? capped(c[f], GAME_CAP[f], parser) : parser);
       return field(label, intInput(c[f], r, { data: { role: 'int', field: f } }));
     }));
   }
@@ -135,13 +135,13 @@ export class UnitCard extends HTMLElement {
   }
 
   levelInput(cur, attrs) {
-    return intInput(cur, inPlaceIntRange(cur, capped(cur, GAME.itemLevel, LIMITS.itemLevel)), attrs);
+    return intInput(cur, anyWidthRange(capped(cur, GAME.itemLevel, LIMITS.itemLevel)), attrs);
   }
 
   qualityInput(cur, kind, attrs) {
     const max = itemQualityMax(kind);
     if (max === 0 && !cur) return el('span', { class: 'muted', text: '—', title: "Legendary items can't be improved" });
-    return intInput(cur, inPlaceIntRange(cur, capped(cur, [0, max], LIMITS.itemQuality)),
+    return intInput(cur, anyWidthRange(capped(cur, [0, max], LIMITS.itemQuality)),
       { ...attrs, title: 'Quality: 0 = base, 1–3 = improvement stars' });
   }
 
@@ -206,7 +206,7 @@ export class UnitCard extends HTMLElement {
       const t = traits.get(n), j = jobs.get(n);
       const cur = j?.level ?? t.level;
       const mixed = t && j && varintWidth(t.level) !== varintWidth(j.level);
-      return field(traitName(n), intInput(cur, inPlaceIntRange(cur, capped(cur, GAME.jobLevel, LIMITS.jobLevel)),
+      return field(traitName(n), intInput(cur, anyWidthRange(capped(cur, GAME.jobLevel, LIMITS.jobLevel)),
         { data: { role: 'prof', name: n }, disabled: mixed, title: `${n}: level 0–5` }));
     })));
   }

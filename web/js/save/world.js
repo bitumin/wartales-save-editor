@@ -3,7 +3,7 @@
 
 import {
   clidBytes, findAll, skipPersist, tryReadString, tryReadVarint, varintWidth,
-  viewOf, writeVarintInPlace,
+  setVarint, viewOf,
 } from '../codec.js';
 import { f32Sane, LIMITS } from '../limits.js';
 
@@ -153,9 +153,8 @@ export function findProgress(body) {
 export function patchPathField(body, prog, pathName, field, newVal) {
   const entry = prog.pathInfo.find(p => p.path === pathName);
   if (!entry) return { ok: false, reason: `path ${pathName}: not found` };
-  const cur = entry[field];
-  if (varintWidth(cur) !== varintWidth(newVal)) return { ok: false, reason:
-    `path ${pathName}.${field}: ${cur} → ${newVal} would change the stored width — refused` };
-  writeVarintInPlace(body, entry[`${field}_off`], newVal);
-  return { ok: true, old: cur };
+  const range = field === 'level' ? LIMITS.pathLevel : LIMITS.pathXp;
+  if (!Number.isInteger(newVal) || newVal < range[0] || newVal > range[1])
+    return { ok: false, reason: `path ${pathName}.${field}: ${newVal} out of range` };
+  return { ok: true, old: entry[field], body: setVarint(body, entry[`${field}_off`], entry[field], newVal) };
 }

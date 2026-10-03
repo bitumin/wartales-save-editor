@@ -6,7 +6,7 @@ import { el, option } from '../dom.js';
 import {
   ITEM_CATEGORIES, addableItems, isGear, itemCategory, itemQualityMax, itemSubclassFor,
 } from '../catalog.js';
-import { capped, GAME, inPlaceIntRange, LIMITS } from '../limits.js';
+import { anyWidthRange, capped, GAME, inPlaceIntRange, LIMITS } from '../limits.js';
 import { changedValue, checkbox, intInput } from './fields.js';
 import { picker } from './picker.js';
 import { itemGroups, itemOption } from './options.js';
@@ -54,14 +54,15 @@ export class InventoryView extends HTMLElement {
       const lv = s ? s.item.level : 1, q = s ? s.item.quality : 0;
       const qmax = itemQualityMax(kind);
       return el('span', { class: 'gear-nums' },
-        intInput(lv, inPlaceIntRange(lv, capped(lv, GAME.itemLevel, LIMITS.itemLevel)),
+        intInput(lv, anyWidthRange(capped(lv, GAME.itemLevel, LIMITS.itemLevel)),
           { ...attrs, data: { ...attrs.data, field: 'level' }, 'aria-label': 'level', title: 'Item level' }),
         (qmax === 0 && !q) ? el('span', { class: 'muted', text: '—', title: "Legendary items can't be improved" })
-          : intInput(q, inPlaceIntRange(q, capped(q, [0, qmax], LIMITS.itemQuality)),
+          : intInput(q, anyWidthRange(capped(q, [0, qmax], LIMITS.itemQuality)),
               { ...attrs, data: { ...attrs.data, field: 'quality' }, 'aria-label': 'quality', title: 'Quality: 0 = base, 1–3 = stars' }));
     }
     const qty = s ? s.qty : 1;
-    const range = s ? inPlaceIntRange(qty, [1, LIMITS.quantity[1]]) : { min: 1, max: LIMITS.quantity[1], width: null };
+    // Entries without an XOR copy keep their stored size.
+    const range = s && s.encOff == null ? inPlaceIntRange(qty, [1, LIMITS.quantity[1]]) : anyWidthRange([1, LIMITS.quantity[1]]);
     return intInput(qty, range, { ...attrs, data: { ...attrs.data, field: 'qty' }, 'aria-label': 'quantity', title: 'Quantity' });
   }
 

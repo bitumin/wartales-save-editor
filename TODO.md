@@ -25,9 +25,8 @@ Feature requests that weren't implemented yet because they can't be verified wit
 - Next step, with in-game testing: on a prisoner, (1) clear `FixedClass`, (2) set `overrideUnitClass` from `null` to `''` like recruits, and see which one makes the new tree appear. Both are cheap to expose once confirmed.
 
 ## Smaller follow-ups
+- Quantities stored without an XOR copy (Valour, and some inventory slots) are still patched in place, so they stay within 0–127 or ≥128. Converting them to the XOR-protected layout would lift that, but whether the game accepts it needs an in-game check.
 - Extra equipment slots `trinket2` / `trinket3` are never filled in the sample saves, so which items they accept is unknown and the editor doesn't offer equipping them.
 - Removing an item (inventory or equipment) is refused when its uid also appears elsewhere in the save. That's conservative: most equipped items show up elsewhere too (likely history or statistics), so unequipping is usually unavailable. Knowing what those references are would let more removals through.
 - Tools (`Tool` subclass, e.g. camp tools) and torches (`Consumable` subclass) can't be created yet; their layouts carry extra state.
 - Merchant inventories use the same slot-grid format as the player's; they're ignored on purpose. Editing merchant stock would need a way to tell merchants apart (see the merchant entry above).
-- Unit fields are patched in place, so a field holding 0–127 can't go above 127 (and vice versa). Fields inside a unit could be re-encoded instead, like flags and class already are, which would lift that limit for XP, level, etc. That needs an in-game check before it's switched on.
-- Some skills (e.g. `MoraleSkill`) have no English name in the game files and show their raw id.
