@@ -7,7 +7,7 @@ import {
   ITEM_CATEGORIES, addableItems, isGear, itemCategory, itemQualityMax, itemSubclassFor,
 } from '../catalog.js';
 import { anyWidthRange, capped, GAME, LIMITS } from '../limits.js';
-import { slotRemovalBlocker } from '../save/inventory.js';
+import { slotRemovalBlocker, stackFor } from '../save/inventory.js';
 import { changedValue, checkbox, intInput } from './fields.js';
 import { picker } from './picker.js';
 import { itemGroups, itemOption } from './options.js';
@@ -82,12 +82,17 @@ export class InventoryView extends HTMLElement {
   }
 
   addRow(kind) {
-    if (this.freeSlots() <= 0) return;
+    // Stackables already in this inventory join that stack (no new slot).
+    const stack = itemSubclassFor(kind) === 'Item' ? stackFor(this.inv.slots, kind) : null;
+    if (!stack && this.freeSlots() <= 0) return;
     const o = itemOption(kind);
     const row = el('tr', { class: 'adding', data: { pending: '1', addKind: kind, search: `${o.text} ${kind}`.toLowerCase(), category: itemCategory(kind) } },
-      el('td', null, el('span', { class: `item-name ${o.cls}`, text: o.text, title: kind }), el('span', { class: 'tag new', text: 'new' })),
+      el('td', null, el('span', { class: `item-name ${o.cls}`, text: o.text, title: kind }),
+        stack ? el('span', { class: 'tag new', text: `+ to stack ×${stack.qty}`, title: 'The game keeps one stack per item, so this amount is added to the existing stack' })
+              : el('span', { class: 'tag new', text: 'new' })),
       el('td', null, this.amountCells(kind, null, { data: { role: 'inv-new' } })),
       el('td', null, el('button', { type: 'button', class: 'chip-x', text: '×', title: 'Cancel', onclick: () => row._undo() })));
+    if (stack) row.dataset.merge = '1';
     row._undo = () => { row.remove(); this.changed(); };
     this.addRows.append(row);
     this.changed();
@@ -96,7 +101,7 @@ export class InventoryView extends HTMLElement {
   freeSlots() {
     const empty = this.inv.slots.filter(s => s.empty).length;
     const removing = this.querySelectorAll('[data-role="inv-remove"]:checked').length;
-    return empty + removing - this.addRows.children.length;
+    return empty + removing - [...this.addRows.children].filter(r => !r.dataset.merge).length;
   }
 
   updateFree() {

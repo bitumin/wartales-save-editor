@@ -24,7 +24,7 @@ import { pack, unpack } from '../codec.js';
 import { RESOURCE_LABEL, UNIT_RANK_NAMES, itemSubclassFor } from '../catalog.js';
 import { buildModel } from './model.js';
 import {
-  clearSlot, encodeSlotEntry, fillSlot, findInventory, findResources, nextUid, patchSlotQty,
+  clearSlot, encodeSlotEntry, fillSlot, findInventory, findResources, nextUid, patchSlotQty, stackFor,
 } from './inventory.js';
 import { partyUnits, sumUpgrades } from './unit.js';
 import {
@@ -165,7 +165,7 @@ export function applyEdits(srcBody, edits, srcHeader = null) {
     }
     for (const slot of cp.unequip || []) step(() => unequipItem(body, U(), slot), `${P}.${slot}: unequipped`);
     for (const [slot, it] of Object.entries(cp.equipAdd || {}))
-      step(() => equipNewItem(body, U(), slot, it.kind, it), r => `${P}.${slot}: equipped new ${it.kind} (level ${it.level}, quality ${it.quality}, uid ${r.uid})`);
+      step(() => equipNewItem(body, U(), slot, it.kind, it), r => `${P}.${slot}: equipped new ${it.kind}${itemSubclassFor(it.kind) === 'Item' ? '' : ` (level ${it.level}, quality ${it.quality})`} (uid ${r.uid})`);
     if (cp.flags != null && (cp.flags >>> 0) !== (U().flags >>> 0)) {
       const old = U().flags;
       step(() => setUnitFlags(body, U(), cp.flags), `${P}.flags: ${hex(old)} → ${hex(cp.flags)}`);
@@ -209,7 +209,17 @@ export function applyEdits(srcBody, edits, srcHeader = null) {
   }
   const placements = [];
   for (const add of edits.inventoryAdd || []) {
-    const s = findInventory(M(), add.inv)?.slots.find(x => x.empty);
+    // A stackable item the inventory already holds joins that stack, as the
+    // game would (it never keeps two stacks of the same item).
+    const inv = findInventory(M(), add.inv);
+    const stack = itemSubclassFor(add.kind) === 'Item' && inv ? stackFor(inv.slots, add.kind) : null;
+    if (stack) {
+      const total = stack.qty + (add.qty ?? 1);
+      if (step(() => patchSlotQty(body, stack, total), `${add.kind}: added to the existing stack in ${add.inv} (×${stack.qty} → ×${total})`))
+        placements.push({ inv: add.inv, slot: stack.index, kind: add.kind, qty: total });
+      continue;
+    }
+    const s = inv?.slots.find(x => x.empty);
     if (!s) { err(`${add.kind}: no free slot in ${add.inv}`); continue; }
     const subclass = itemSubclassFor(add.kind);
     if (!subclass) { err(`${add.kind}: this item kind can't be created`); continue; }
@@ -291,8 +301,9 @@ export async function packAndVerify(state, body, edits, placements = [], header 
     for (const s of cp.unequip || []) check(slot(s)?.kind === 'null', `${P}.${s}: empty`);
     for (const [s, it] of Object.entries(cp.equipAdd || {})) {
       const x = slot(s);
-      check(x?.item_kind === it.kind && x.level === it.level && x.quality === it.quality,
-            `${P}.${s}: ${x?.item_kind ?? 'empty'} L${x?.level} Q${x?.quality}`, `${it.kind} L${it.level} Q${it.quality}`);
+      const gear = x?.level_off != null;                  // plain items have no level / quality
+      check(x?.item_kind === it.kind && (!gear || (x.level === it.level && x.quality === it.quality)),
+            `${P}.${s}: ${x?.item_kind ?? 'empty'}${gear ? ` L${x.level} Q${x.quality}` : ''}`, it.kind);
     }
     const traits = new Map(rt.post.traits.filter(t => t.kind === 'new').map(t => [t.trait_kind, t]));
     const jobs = new Map(rt.post.jobsLevel.map(j => [j.job, j]));

@@ -3,7 +3,7 @@
 // from the game's data files by tools/extract-gamedata.mjs.
 
 import {
-  ALL_CLASSES, ALL_TRAITS, CLASS_NAMES, CLASS_TREES, ITEM_NAMES, ITEM_RARITY, ITEM_TYPES, ITEM_TYPE_PARENTS,
+  ALL_CLASSES, ALL_TRAITS, CLASS_NAMES, CLASS_WEAPONS, CLASS_TREES, ITEM_NAMES, ITEM_RARITY, ITEM_TYPES, ITEM_TYPE_PARENTS,
   SKILLS, TRAIT_NAMES,
 } from './gamedata.js';
 
@@ -133,12 +133,16 @@ const EXACT_TYPE_SWAPS = new Set(['Shield', 'LeftHand', 'BeltAccessory', 'BackPa
 const NPC_ONLY = /Beast|Skill|Spe\d/;
 
 const familyCache = new Map();
-export function itemOptionsFor(currentKind) {
+// Swap options for an equipped item. In weapon slots, `unit` limits the list
+// to what that unit can wield (see weaponTypesFor).
+export function itemOptionsFor(currentKind, slot = null, unit = null) {
   const type = ITEM_TYPES[currentKind];
   if (!type) return null;
   const family = itemFamily(type);
   const key = family ? `f:${family}` : EXACT_TYPE_SWAPS.has(type) ? `t:${type}` : null;
   if (!key) return null;
+  const allowed = family === 'Weapon' && unit ? weaponTypesFor(slot, unit) : null;
+  if (allowed) return weaponGroups(allowed);
   if (!familyCache.has(key)) {
     const groups = new Map();
     for (const [id, t] of Object.entries(ITEM_TYPES)) {
@@ -235,9 +239,34 @@ function groupedItems(filter) {
   }
   return [...groups].sort(([a], [b]) => a.localeCompare(b)).map(([t, ids]) => [t, ids.sort(byName(itemName))]);
 }
+// Weapon types a unit can put in a weapon slot: its class's weapons for the
+// main slot; for the second slot only the type of a learnt "Second Weapon"
+// skill (WeaponSwapSword → swords). null = slot can't take a weapon.
+const SWAP_TYPES = { Sword: 'Sword', Mace: 'Mace', Axe: 'Axe', Dagger: 'Dagger', Bow: 'Bow', Polearm: 'Polearm',
+  Fist: 'FistWeapon', Crossbow: 'Crossbow', Censer: 'Censer' };
+export function weaponTypesFor(slot, unit) {
+  if (slot === 'weapon') return CLASS_WEAPONS[unit.kind] || ['Weapon'];
+  if (slot === 'secondaryWeapon') {
+    const t = (unit.learntSkills || []).map(s => /^WeaponSwap/.test(s) ? SWAP_TYPES[s.slice(10)] : null).filter(Boolean);
+    return t.length ? t : null;
+  }
+  return null;
+}
+const weaponCache = new Map();
+function weaponGroups(allowed) {
+  const key = allowed.join('|');
+  if (!weaponCache.has(key)) weaponCache.set(key, groupedItems((id, t) =>
+    typeChain(t).includes('Weapon') && allowed.some(w => w === 'Any' || w === 'Weapon' || typeChain(t).includes(w))));
+  return weaponCache.get(key);
+}
+
 const slotCache = new Map();
-export function itemsForSlot(slot) {
+export function itemsForSlot(slot, unit = null) {
   if (!SLOT_TYPES[slot]) return null;
+  if ((slot === 'weapon' || slot === 'secondaryWeapon') && unit) {
+    const allowed = weaponTypesFor(slot, unit);
+    return allowed ? weaponGroups(allowed) : null;
+  }
   if (!slotCache.has(slot)) slotCache.set(slot, groupedItems((id, t) => SLOT_TYPES[slot](t)));
   return slotCache.get(slot);
 }

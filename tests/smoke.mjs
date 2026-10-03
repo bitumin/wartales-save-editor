@@ -87,10 +87,10 @@ for (const f of files) {
     if (job) cp.professions = { [job.job]: nudge(job.level, 0, 5) };
     const w = c.slots.find(s => s.kind === 'new' && s.level_off != null);
     if (w) cp.equip = [{ slot: w.slot, field: 'level', val: nudge(w.level, 1, 15) }];
-    const swap = c.slots.find(s => s.kind === 'new' && s !== w && itemOptionsFor(s.item_kind));
-    if (swap) cp.equipKinds = { [swap.slot]: itemOptionsFor(swap.item_kind).flatMap(([, ids]) => ids).find(id => id !== swap.item_kind) };
-    const empty = c.slots.find(s => s.kind === 'null' && itemsForSlot(s.slot));
-    if (empty) cp.equipAdd = { [empty.slot]: { kind: itemsForSlot(empty.slot)[0][1][0], level: 3, quality: 1 } };
+    const swap = c.slots.find(s => s.kind === 'new' && s !== w && itemOptionsFor(s.item_kind, s.slot, c));
+    if (swap) cp.equipKinds = { [swap.slot]: itemOptionsFor(swap.item_kind, swap.slot, c).flatMap(([, ids]) => ids).find(id => id !== swap.item_kind) };
+    const empty = c.slots.find(s => s.kind === 'null' && itemsForSlot(s.slot, c));
+    if (empty) cp.equipAdd = { [empty.slot]: { kind: itemsForSlot(empty.slot, c)[0][1][0], level: 3, quality: 1 } };
     // one class-tree skill and one faction passive (e.g. the Guard's Lawful Fervour)
     cp.skillAdd = [ALL_TREE_SKILLS.find(s => !c.learntSkills.includes(s)),
                    FACTION_PASSIVE_GROUPS.flatMap(([, ids]) => ids).find(s => !c.learntSkills.includes(s))];

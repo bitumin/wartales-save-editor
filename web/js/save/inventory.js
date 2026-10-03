@@ -26,6 +26,7 @@ const SUBCLASS_OF = {
 function itemInfo(m, o) {
   const info = { uid: o.uid, obj: o, subclass: SUBCLASS_OF[o.cls] || o.cls,
     item_kind: str(m, fieldOff(o, 'kind')), kind_off: fieldOff(o, 'kind'), kind_end_off: fieldEnd(o, 'kind'),
+    flags: fieldOff(o, 'flags') != null ? readVarint(m.body, fieldOff(o, 'flags'))[0] : 0,
     level: null, level_off: null, quality: null, quality_off: null };
   for (const f of ['level', 'quality']) {
     const off = fieldOff(o, f);
@@ -151,3 +152,8 @@ export function nextUid(m) {
   for (const uid of m.refs.keys()) if (uid > max) max = uid;
   return max + 1;
 }
+
+// The stack a new item of `kind` would join, as the game's st.Item.canStack
+// decides: same kind, same flags (new items have none), plain Item subclass.
+export const stackFor = (slots, kind) =>
+  slots.find(sl => !sl.empty && sl.item.subclass === 'Item' && sl.item.item_kind === kind && !sl.item.flags) || null;

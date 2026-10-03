@@ -5,7 +5,7 @@ import { el, option } from '../dom.js';
 import {
   ALL_TREE_SKILLS, BASE_STATS, FACTION_PASSIVE_GROUPS, KNOWN_FLAGS_MASK, PERSONALITY_VALUES, RECRUITABLE_CLASSES, TITLES, titleText,
   TRAIT_OPTIONS, UNIT_FLAG_BITS, UNIT_FLAG_NAMES, UNIT_RANK_NAMES, className, classTree,
-  isPassiveSkill, itemName, itemOptionsFor, itemQualityMax, itemsForSlot, personalityName,
+  isPassiveSkill, itemName, itemOptionsFor, itemSubclassFor, itemQualityMax, itemsForSlot, personalityName,
   skillName, traitName,
 } from '../catalog.js';
 import { anyWidthRange, capped, GAME, LIMITS } from '../limits.js';
@@ -159,7 +159,7 @@ export class UnitCard extends HTMLElement {
   }
 
   filledSlotRow(s) {
-    const groups = itemOptionsFor(s.item_kind);
+    const groups = itemOptionsFor(s.item_kind, s.slot, this.comp);
     const kindCell = groups
       ? picker({ groups: itemGroups(groups), value: s.item_kind, label: `${SLOT_LABELS[s.slot]} item`, data: { role: 'equip-kind', slot: s.slot } })
       : el('span', { class: `item-name ${itemOption(s.item_kind).cls}`, text: itemName(s.item_kind), title: `${s.item_kind} — can't be swapped` });
@@ -178,7 +178,7 @@ export class UnitCard extends HTMLElement {
 
   emptySlotRow(s) {
     const row = el('tr', { class: 'empty' }, el('th', { text: SLOT_LABELS[s.slot], title: s.slot }));
-    const options = s.kind === 'null' ? itemsForSlot(s.slot) : null;
+    const options = s.kind === 'null' ? itemsForSlot(s.slot, this.comp) : null;
     const reset = () => {
       delete row.dataset.pending; delete row.dataset.addKind;
       row.classList.add('empty'); row.classList.remove('adding');
@@ -186,7 +186,9 @@ export class UnitCard extends HTMLElement {
       this.changed();
     };
     const cells = () => {
-      if (!options) return [el('td', { colspan: 4, class: 'muted', text: s.kind === 'null' ? '(empty)' : `(shared item #${s.uid})` })];
+      if (!options) return [el('td', { colspan: 4, class: 'muted',
+        text: s.slot === 'secondaryWeapon' ? '(empty — needs a “Second Weapon” skill)' : '(empty)',
+        title: s.slot === 'secondaryWeapon' ? 'The second weapon slot is unlocked by a class skill such as Second Weapon (sword); it then takes that weapon type.' : null })];
       const add = picker({ action: true, groups: itemGroups(options), placeholder: '+ Equip…', label: `Equip ${SLOT_LABELS[s.slot]}` });
       add.addEventListener('pick', e => {
         const kind = e.detail.id;
@@ -196,8 +198,10 @@ export class UnitCard extends HTMLElement {
         const cancel = el('button', { type: 'button', class: 'chip-x', text: '×', title: 'Cancel', onclick: reset });
         row.replaceChildren(row.firstChild,
           el('td', null, el('span', { class: `item-name ${itemOption(kind).cls}`, text: itemName(kind), title: kind }), el('span', { class: 'tag new', text: 'new' })),
-          el('td', null, this.levelInput(1, { data: { role: 'equip-new', field: 'level' }, 'aria-label': 'level' })),
-          el('td', null, this.qualityInput(0, kind, { data: { role: 'equip-new', field: 'quality' }, 'aria-label': 'quality' })),
+          ...(itemSubclassFor(kind) === 'Item'                // accessories etc. have no level / quality
+            ? [el('td', null, el('span', { class: 'muted', text: '—' })), el('td', null, el('span', { class: 'muted', text: '—' }))]
+            : [el('td', null, this.levelInput(1, { data: { role: 'equip-new', field: 'level' }, 'aria-label': 'level' })),
+               el('td', null, this.qualityInput(0, kind, { data: { role: 'equip-new', field: 'quality' }, 'aria-label': 'quality' }))]),
           el('td', null, cancel));
         this.changed();
       });

@@ -150,7 +150,8 @@ class WartalesEditor extends HTMLElement {
     if (resources.length) parts.push(el('div', { class: 'ov-block' }, el('h3', { text: 'Resources' }),
       el('div', { class: 'grid g4' }, resources.map(r =>
         field(RESOURCE_LABEL[r.name] || itemName(r.name), intInput(r.value, anyWidthRange(LIMITS.quantity),
-          { data: { role: 'resource', name: r.name } }))))));
+          { data: { role: 'resource', name: r.name } })))),
+      el('p', { class: 'hint', text: 'Valour is capped by the game at your troop\'s maximum (5 plus upgrades); higher values are lowered to it on load.' })));
     if (w) {
       const f32 = { min: LIMITS.f32[0], max: LIMITS.f32[1] };
       parts.push(el('div', { class: 'ov-block' }, el('h3', { text: 'Wanted' }),
