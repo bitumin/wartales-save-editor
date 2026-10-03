@@ -65,6 +65,9 @@ header.top .file { color: var(--text-dim); font-style: italic; overflow-wrap: an
 .dropzone .hint { display: block; margin-top: 8px; color: var(--text-dim); font-size: 13px; }
 .help { margin-top: 28px; color: var(--text-dim); }
 .help h2 { margin-bottom: 8px; }
+.help ul { padding-left: 20px; margin: 0 0 10px; }
+.help li { margin-bottom: 4px; }
+.help code { overflow-wrap: anywhere; }
 
 /* ---------- toolbar ---------- */
 .toolbar {
