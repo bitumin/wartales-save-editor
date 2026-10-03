@@ -1,0 +1,68 @@
+// Value ranges shared by the parsers (as sanity checks while scanning for
+// structures) and by the editor UI (as input bounds). Writing a value outside
+// its parser range would make the structure unlocatable on the next read, so
+// the UI must never allow it.
+
+import { RESOURCE_MAX } from './codec.js';
+
+export const LIMITS = {
+  unitLevel:      [0, 100],
+  unitAptitude:   [0, 100],
+  unitUsedAp:     [0, 100],
+  unitUsedUpg:    [0, 100],
+  unitXp:         [0, 10_000_000],
+  upgradeValue:   [-1000, 1000],
+  upgradeEntries: 19,          // st.Unit.upgrades length (count+1 must be ≤ 20)
+  traitEntries:   29,          // st.Unit.traits length (count+1 must be ≤ 30)
+  traitLevel:     [-1, 100],
+  traitXp:        [0, 10_000_000],
+  jobLevel:       [0, 100],
+  salary:         [0, 100_000],
+  pathLevel:      [0, 100],
+  pathXp:         [0, 10_000_000],
+  itemLevel:      [0, 0x7fffffff],
+  itemQuality:    [0, 4],
+  quantity:       [0, RESOURCE_MAX],
+  f32:            [-999_999_999, 999_999_999],   // |v| < 1e9 sanity check
+};
+
+export const f32Sane = v => Number.isFinite(v) && Math.abs(v) < 1e9;
+
+// Integer range a varint field can take without changing its encoded width.
+// In-place patches can't grow or shrink the byte stream, so a field that is
+// currently one byte (0..127) must stay in 0..127, and a five-byte field must
+// stay outside it. Returns { min, max, width } where `width` is the required
+// encoding width; callers validate with `fitsRange`.
+export function inPlaceIntRange(cur, [lo, hi]) {
+  if (cur >= 0 && cur < 0x80) return { min: Math.max(lo, 0), max: Math.min(hi, 0x7f), width: 1 };
+  return { min: lo >= 0 ? Math.max(lo, 0x80) : lo, max: hi, width: 5 };
+}
+
+// Range for an int field that is re-encoded (spliced), so any width is fine.
+export const anyWidthRange = ([lo, hi]) => ({ min: lo, max: hi, width: null });
+
+export function fitsRange(v, { min, max, width }) {
+  if (!Number.isInteger(v) || v < min || v > max) return false;
+  if (width === 1) return v >= 0 && v < 0x80;
+  if (width === 5) return !(v >= 0 && v < 0x80);
+  return true;
+}
+
+// Nearest allowed value (used to clamp user input).
+export function clampToRange(v, r) {
+  if (!Number.isFinite(v)) return null;
+  let x = Math.round(v);
+  x = Math.min(r.max, Math.max(r.min, x));
+  if (r.width === 5 && x >= 0 && x < 0x80) {
+    // Inside the one-byte gap of a negative-capable field: snap to the
+    // closer allowed side.
+    x = x < 64 ? -1 : 0x80;
+  }
+  return x;
+}
+
+export function describeRange({ min, max, width }) {
+  const fmt = n => n.toLocaleString('en-US');
+  if (width === 5 && min < 0) return `${fmt(min)} to −1, or 128 to ${fmt(max)}`;
+  return `${fmt(min)} to ${fmt(max)}`;
+}
