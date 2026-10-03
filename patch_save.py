@@ -112,16 +112,20 @@ def find_resource(body: bytes, name: str):
 
     A resource name (e.g. "Gold") can appear elsewhere in the body as a
     class/type reference, NOT a resource value. We iterate every
-    `0c 5c 01 <name>` marker in body order and return the first one whose
-    preceding bytes match one of the three layouts above.
+    `0c 5c 01 <name>` marker in body order, classify each by the strongest
+    layout its preceding bytes satisfy, and return the strongest match
+    found anywhere (xor5/c5 > xor5/c1 > null/c1). Returning on the first
+    marker would mis-pick a spurious null/c1 false-positive when the real
+    xor5/c5 entry lives later in the body.
 
     Returns (enc_off, cache_off, cache_width, cache_val, enc_raw, decoded,
              enc_form). For 'null/c1', enc_raw and decoded are None.
     """
     pat = bytes([0x0c, 0x5c, 0x01, len(name) + 1]) + name.encode()
+    best, best_prio = None, -1
     for m in re.finditer(re.escape(pat), body):
         name_idx = m.start()
-        # 'xor5/c5' — 5B encoded + 5B cache + 5B id = 15 bytes
+        # 'xor5/c5' — 5B encoded + 5B cache + 5B id = 15 bytes  (priority 2)
         five_cache_off = name_idx - 10
         five_enc_off   = name_idx - 15
         if (five_enc_off >= 0 and body[five_enc_off] == 0x80
@@ -130,24 +134,27 @@ def find_resource(body: bytes, name: str):
             enc_raw   = struct.unpack_from('<I', body, five_enc_off + 1)[0]
             return (five_enc_off, five_cache_off, 5, cache_val, enc_raw,
                     decode_resource(enc_raw), 'xor5/c5')
-        # 'xor5/c1' — 5B encoded + 1B cache + 5B id = 11 bytes
+        # 'xor5/c1' — 5B encoded + 1B cache + 5B id = 11 bytes  (priority 1)
         one_cache_off = name_idx - 6
         one_enc_off   = name_idx - 11
-        if (one_enc_off >= 0 and body[one_enc_off] == 0x80
+        if (best_prio < 1 and one_enc_off >= 0 and body[one_enc_off] == 0x80
                 and body[one_cache_off] < 0x80):
             cache_val = body[one_cache_off]
             enc_raw   = struct.unpack_from('<I', body, one_enc_off + 1)[0]
-            return (one_enc_off, one_cache_off, 1, cache_val, enc_raw,
+            best = (one_enc_off, one_cache_off, 1, cache_val, enc_raw,
                     decode_resource(enc_raw), 'xor5/c1')
+            best_prio = 1
+            continue
         # 'null/c1' — null encoded byte + 1B cache + 5B id = 7 bytes (ActionPoint)
-        null_cache_off = name_idx - 6
-        null_enc_off   = name_idx - 7
-        if (null_enc_off >= 0 and body[null_enc_off] == 0x00
-                and body[null_cache_off] < 0x80):
-            cache_val = body[null_cache_off]
-            return (null_enc_off, null_cache_off, 1, cache_val, None, None,
-                    'null/c1')
-    return None
+        if best_prio < 0:
+            null_cache_off = name_idx - 6
+            null_enc_off   = name_idx - 7
+            if (null_enc_off >= 0 and body[null_enc_off] == 0x00
+                    and body[null_cache_off] < 0x80):
+                best = (null_enc_off, null_cache_off, 1, body[null_cache_off],
+                        None, None, 'null/c1')
+                best_prio = 0
+    return best
 
 def patch_resource(body: bytearray, name: str, new_val: int) -> bool:
     info = find_resource(bytes(body), name)

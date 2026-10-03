@@ -708,13 +708,18 @@ function clidBE(b, off) {
 //  RESOURCES
 // =========================================================
 function findResource(body, name) {
+  // Iterate every `0c 5c 01 <name>` marker and return the strongest layout
+  // match found anywhere (xor5/c5 > xor5/c1 > null/c1). Returning on the
+  // first marker would mis-pick a spurious null/c1 false-positive when the
+  // real xor5/c5 entry lives later in the body.
   const nameBytes = _te.encode(name);
   const pat = new Uint8Array(4 + nameBytes.length);
   pat[0] = 0x0c; pat[1] = 0x5c; pat[2] = 0x01; pat[3] = nameBytes.length + 1;
   pat.set(nameBytes, 4);
   const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
+  let best = null, bestPrio = -1;
   for (const nameIdx of findAll(body, pat)) {
-    // xor5/c5 — 5B encoded + 5B cache + 5B id (15B)
+    // xor5/c5 — 5B encoded + 5B cache + 5B id (15B)  [priority 2]
     const c5 = nameIdx - 10, e5 = nameIdx - 15;
     if (e5 >= 0 && body[e5] === 0x80 && body[c5] === 0x80) {
       const cacheVal = view.getInt32(c5 + 1, true);
@@ -722,21 +727,26 @@ function findResource(body, name) {
       return { encOff: e5, cacheOff: c5, cacheWidth: 5,
                cacheVal, encRaw, decoded: decodeResource(encRaw), encForm: 'xor5/c5' };
     }
-    // xor5/c1 — 5B encoded + 1B cache + 5B id (11B)
+    // xor5/c1 — 5B encoded + 1B cache + 5B id (11B)  [priority 1]
     const c1 = nameIdx - 6, e1 = nameIdx - 11;
-    if (e1 >= 0 && body[e1] === 0x80 && body[c1] < 0x80) {
+    if (bestPrio < 1 && e1 >= 0 && body[e1] === 0x80 && body[c1] < 0x80) {
       const encRaw = view.getUint32(e1 + 1, true);
-      return { encOff: e1, cacheOff: c1, cacheWidth: 1,
+      best = { encOff: e1, cacheOff: c1, cacheWidth: 1,
                cacheVal: body[c1], encRaw, decoded: decodeResource(encRaw), encForm: 'xor5/c1' };
+      bestPrio = 1;
+      continue;
     }
-    // null/c1 — single 0x00 + 1B cache + 5B id (7B, no XOR copy)
-    const ne = nameIdx - 7, nc = nameIdx - 6;
-    if (ne >= 0 && body[ne] === 0x00 && body[nc] < 0x80) {
-      return { encOff: ne, cacheOff: nc, cacheWidth: 1,
-               cacheVal: body[nc], encRaw: null, decoded: null, encForm: 'null/c1' };
+    // null/c1 — single 0x00 + 1B cache + 5B id (7B, no XOR copy)  [priority 0]
+    if (bestPrio < 0) {
+      const ne = nameIdx - 7, nc = nameIdx - 6;
+      if (ne >= 0 && body[ne] === 0x00 && body[nc] < 0x80) {
+        best = { encOff: ne, cacheOff: nc, cacheWidth: 1,
+                 cacheVal: body[nc], encRaw: null, decoded: null, encForm: 'null/c1' };
+        bestPrio = 0;
+      }
     }
   }
-  return null;
+  return best;
 }
 
 function patchResource(body, name, newVal) {
