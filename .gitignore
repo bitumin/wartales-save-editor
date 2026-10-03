@@ -1,4 +1,13 @@
+# Saves and game bytecode (personal / copyrighted data)
+*.dat
+*.sav
+
+# Deploy staging
+dist/
+.wrangler/
+
+# Editors / OS
 .claude/
 .idea/
-*.dat
-.venv/
+.vscode/
+.DS_Store

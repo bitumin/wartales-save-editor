@@ -1,0 +1,4 @@
+# Cloudflare Pages project (Direct Upload). Deploy with ./deploy.sh.
+name = "wartales-save-editor"
+pages_build_output_dir = "dist"
+compatibility_date = "2026-10-01"
