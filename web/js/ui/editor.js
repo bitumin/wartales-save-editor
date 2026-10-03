@@ -3,22 +3,28 @@
 
 import { el } from '../dom.js';
 import { unpack } from '../codec.js';
-import { RESOURCES, RESOURCE_LABEL, itemName } from '../catalog.js';
-import { inPlaceIntRange, LIMITS } from '../limits.js';
-import { findTeamInventory, scanResources } from '../save/resources.js';
+import { RESOURCES, RESOURCE_LABEL } from '../catalog.js';
+import { capped, GAME, inPlaceIntRange, LIMITS } from '../limits.js';
+import { scanResources } from '../save/resources.js';
+import { findInventories, uidOccurrences } from '../save/inventory.js';
 import { enumerateCompanions, rosterRemovalBlocker } from '../save/unit.js';
 import { WANTED_FIELDS, findProgress, findWanted } from '../save/world.js';
 import { applyEdits, countEdits, packAndVerify } from '../save/apply.js';
 import { changedValue, checkbox, field, floatInput, intInput, isInvalid, resetControl } from './fields.js';
+import { resetChips } from './chips.js';
+import { INVENTORY_LABELS } from './options.js';
 import './unit-card.js';
+import './inventory-view.js';
 
 const BUILD = document.querySelector('meta[name="build"]')?.content || 'dev';
+const PENDING = '[data-pending], .chip[data-mode="add"], .chip[data-mode="remove"]';
 
 class WartalesEditor extends HTMLElement {
   connectedCallback() {
     this.state = null;
     this.addEventListener('input', () => this.refreshStatus());
     this.addEventListener('change', () => this.refreshStatus());
+    this.addEventListener('undo-scope', e => this.resetEdits(e.target));
     // Drop a save anywhere on the page.
     document.addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('dragging'); });
     document.addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('dragging'); });
@@ -33,17 +39,21 @@ class WartalesEditor extends HTMLElement {
   }
 
   // ---------------------------------------------------------------- loading
+  fileInput() {
+    return el('input', { type: 'file', accept: '.dat', class: 'visually-hidden',
+      onchange: e => { const f = e.target.files?.[0]; if (f) this.openFile(f); e.target.value = ''; } });
+  }
+
   renderEmpty(errMsg) {
     this.state = null;
-    const input = el('input', { type: 'file', accept: '.dat', class: 'visually-hidden',
-      onchange: e => { const f = e.target.files?.[0]; if (f) this.openFile(f); } });
-    this.replaceChildren(el('main', { class: 'container' },
+    this.status = null;
+    this.replaceChildren(el('main', { class: 'container narrow' },
       el('header', { class: 'top' }, el('h1', { text: 'Wartales Save Editor' })),
       errMsg ? el('div', { class: 'alert', role: 'alert', text: errMsg }) : null,
       el('label', { class: 'dropzone' },
         el('strong', null, 'Drop a Wartales ', el('code', { text: '.dat' }), ' save here, or click to choose one'),
         el('span', { class: 'hint', text: 'The file is read and patched entirely in your browser — nothing is uploaded.' }),
-        input),
+        this.fileInput()),
       el('section', { class: 'help' },
         el('h2', { text: 'Where are my saves?' }),
         el('ul', null,
@@ -77,7 +87,8 @@ class WartalesEditor extends HTMLElement {
         ...st, fileName: file.name,
         resources: scanResources(body, RESOURCES.map(([n]) => n)),
         companions,
-        inventory: findTeamInventory(body),
+        inventories: findInventories(body),
+        refs: uidOccurrences(body),
         wanted: findWanted(body),
         progress: findProgress(body),
         removalBlockers: new Map(companions.map(c => [c.key, rosterRemovalBlocker(body, companions, c)])),
@@ -96,28 +107,29 @@ class WartalesEditor extends HTMLElement {
     this.downloadBtn = el('button', { class: 'primary', text: 'Download patched save', disabled: true,
       onclick: () => this.download() });
     this.result = el('div', { class: 'result' });
-    const fileInput = el('input', { type: 'file', accept: '.dat', class: 'visually-hidden',
-      onchange: e => { const f = e.target.files?.[0]; if (f) this.openFile(f); e.target.value = ''; } });
 
     const sections = [
-      this.resourcesSection(), this.wantedSection(), this.pathsSection(),
-      this.unitsSection(), this.inventorySection(),
+      this.overviewSection(), this.unitsSection(), this.inventorySection(),
     ].filter(Boolean);
+    this.nav = el('nav', { class: 'section-nav', 'aria-label': 'Sections' }, sections.map(sec =>
+      el('a', { href: `#${sec.id}`, data: { target: sec.id },
+        onclick: e => { e.preventDefault(); sec.open = true; sec.scrollIntoView({ behavior: 'smooth', block: 'start' }); } },
+        sec.dataset.title, el('span', { class: 'nav-count', hidden: true }))));
 
+    const items = s.inventories.reduce((n, i) => n + i.slots.filter(x => !x.empty).length, 0);
     this.replaceChildren(el('main', { class: 'container' },
       el('header', { class: 'top' },
         el('h1', { text: 'Wartales Save Editor' }),
-        el('span', { class: 'file', text: s.fileName })),
+        el('span', { class: 'file', text: s.fileName }),
+        el('span', { class: 'muted small summary', text:
+          `${s.companions.length} units · ${items} items in ${s.inventories.length} inventor${s.inventories.length === 1 ? 'y' : 'ies'}` })),
       el('div', { class: 'toolbar' },
-        this.downloadBtn,
-        el('button', { class: 'ghost', text: 'Undo all edits', onclick: () => this.resetEdits() }),
-        el('label', { class: 'button ghost' }, 'Open another file', fileInput),
-        this.status),
-      el('p', { class: 'muted small summary' },
-        `${s.companions.length} units · ${s.inventory.length} inventory items · `
-        + `${s.resources.length}/${RESOURCES.length} resources · `
-        + `${s.encrypted ? 'encrypted' : 'plain'}, ${s.compressed ? 'compressed' : 'uncompressed'}, `
-        + `${(s.body.length / 1024 / 1024).toFixed(1)} MB body`),
+        el('div', { class: 'toolbar-main' },
+          this.downloadBtn,
+          el('button', { class: 'ghost', text: 'Undo all', onclick: () => this.resetEdits(this) }),
+          el('label', { class: 'button ghost' }, 'Open another file', this.fileInput()),
+          this.status),
+        this.nav),
       sections,
       this.result,
       this.footer()));
@@ -125,52 +137,50 @@ class WartalesEditor extends HTMLElement {
   }
 
   section(title, id, ...body) {
-    return el('details', { class: 'panel', open: true, id },
+    const sec = el('details', { class: 'panel', open: true, id, data: { title } },
       el('summary', null, el('h2', { text: title }), el('span', { class: 'badge edits', hidden: true })),
       el('div', { class: 'panel-body' }, body));
+    return sec;
   }
 
-  resourcesSection() {
-    const { resources } = this.state;
-    if (!resources.length) return null;
-    return this.section('Resources', 'resources', el('div', { class: 'grid' }, resources.map(r =>
-      field(RESOURCE_LABEL[r.name], intInput(r.value, inPlaceIntRange(r.value, LIMITS.quantity),
-        { data: { role: 'resource', name: r.name } })))),
-      el('p', { class: 'muted small', text: 'Values below 128 are stored in one byte and can only be set to 0–127; '
-        + 'values of 128 and above can be set up to 138 million. Hover a field to see its range.' }));
-  }
-
-  wantedSection() {
-    const w = this.state.wanted;
-    if (!w) return null;
-    const f32 = { min: LIMITS.f32[0], max: LIMITS.f32[1] };
-    return this.section('Wanted', 'wanted', el('div', { class: 'grid' }, WANTED_FIELDS.map(spec =>
-      field(spec.label, spec.kind === 'bool'
-        ? checkbox(w[spec.key], { data: { role: 'wanted', field: spec.key } })
-        : floatInput(w[spec.key], f32, { data: { role: 'wanted', field: spec.key } })))));
-  }
-
-  pathsSection() {
-    const paths = this.state.progress?.pathInfo.filter(p => p.path) || [];
-    if (!paths.length) return null;
-    return this.section('Paths', 'paths', el('table', { class: 'paths' },
-      el('thead', null, el('tr', null, el('th', { text: 'path' }), el('th', { text: 'level' }), el('th', { text: 'xp' }), el('th'))),
-      el('tbody', null, paths.map(p => el('tr', null,
-        el('th', { text: p.path }),
-        el('td', null, intInput(p.level, inPlaceIntRange(p.level, LIMITS.pathLevel),
-          { data: { role: 'path', path: p.path, field: 'level' }, 'aria-label': `${p.path} level` })),
-        el('td', null, intInput(p.xp, inPlaceIntRange(p.xp, LIMITS.pathXp),
-          { data: { role: 'path', path: p.path, field: 'xp' }, 'aria-label': `${p.path} xp` })),
-        el('td', { class: 'muted', text: p.completed ? 'completed' : '' }))))));
+  // Resources, Wanted and Paths share one compact panel.
+  overviewSection() {
+    const { resources, wanted: w, progress } = this.state;
+    const parts = [];
+    if (resources.length) parts.push(el('div', { class: 'ov-block' }, el('h3', { text: 'Resources' }),
+      el('div', { class: 'grid g4' }, resources.map(r =>
+        field(RESOURCE_LABEL[r.name], intInput(r.value, inPlaceIntRange(r.value, LIMITS.quantity),
+          { data: { role: 'resource', name: r.name }, title: `${r.name}` }))))));
+    if (w) {
+      const f32 = { min: LIMITS.f32[0], max: LIMITS.f32[1] };
+      parts.push(el('div', { class: 'ov-block' }, el('h3', { text: 'Wanted' }),
+        el('div', { class: 'grid g3' }, WANTED_FIELDS.map(spec =>
+          field(spec.label, spec.kind === 'bool'
+            ? checkbox(w[spec.key], { data: { role: 'wanted', field: spec.key } })
+            : floatInput(w[spec.key], f32, { data: { role: 'wanted', field: spec.key } }))))));
+    }
+    const paths = progress?.pathInfo.filter(p => p.path) || [];
+    if (paths.length) parts.push(el('div', { class: 'ov-block' }, el('h3', { text: 'Paths' }),
+      el('table', { class: 'paths' },
+        el('thead', null, el('tr', null, el('th'), el('th', { text: 'Level' }), el('th', { text: 'XP' }))),
+        el('tbody', null, paths.map(p => el('tr', null,
+          el('th', null, p.path.replace(/^Path/, ''), p.completed ? el('span', { class: 'tag', text: 'done' }) : null),
+          el('td', null, intInput(p.level, inPlaceIntRange(p.level, capped(p.level, GAME.pathLevel, LIMITS.pathLevel)),
+            { data: { role: 'path', path: p.path, field: 'level' }, 'aria-label': `${p.path} level` })),
+          el('td', null, intInput(p.xp, inPlaceIntRange(p.xp, LIMITS.pathXp),
+            { data: { role: 'path', path: p.path, field: 'xp' }, 'aria-label': `${p.path} xp` }))))))));
+    if (!parts.length) return null;
+    return this.section('Troop', 'troop', el('div', { class: 'overview' }, parts),
+      el('p', { class: 'muted small', text: 'Hover a field to see its allowed range. Values under 128 are stored in one byte and stay within 0–127.' }));
   }
 
   unitsSection() {
-    const { companions, removalBlockers } = this.state;
+    const { companions, removalBlockers, refs } = this.state;
     if (!companions.length) return null;
     const open = companions.length <= 2;
     const cards = companions.map(c => {
       const card = document.createElement('unit-card');
-      card.bind(c, { removalBlocker: removalBlockers.get(c.key), open });
+      card.bind(c, { removalBlocker: removalBlockers.get(c.key), open, refs });
       return card;
     });
     const toggle = state => () => this.querySelectorAll('unit-card > details').forEach(d => { d.open = state; });
@@ -182,45 +192,38 @@ class WartalesEditor extends HTMLElement {
   }
 
   inventorySection() {
-    const inv = this.state.inventory;
-    if (!inv.length) return null;
-    const count = el('span', { class: 'muted small' });
-    const filter = el('input', { type: 'search', placeholder: 'Filter by name…', 'aria-label': 'filter inventory' });
-    const onlyChanged = el('input', { type: 'checkbox' });
-    const tbody = el('tbody', null, inv.map(e => el('tr', { data: { name: `${itemName(e.name)} ${e.name}`.toLowerCase() } },
-      el('td', { class: 'name' }, itemName(e.name), itemName(e.name) === e.name ? null : el('span', { class: 'muted small', text: ` ${e.name}` })),
-      el('td', null, intInput(e.qty, inPlaceIntRange(e.qty, LIMITS.quantity),
-        { data: { role: 'inv', id: String(e.id), name: e.name }, 'aria-label': `${e.name} quantity` })),
-      el('td', { class: 'muted mono', text: `0x${e.id.toString(16)}` }))));
-    const apply = () => {
-      const q = filter.value.trim().toLowerCase();
-      let shown = 0;
-      for (const tr of tbody.rows) {
-        const vis = (!q || tr.dataset.name.includes(q))
-          && (!onlyChanged.checked || tr.querySelector('input.changed'));
-        tr.hidden = !vis;
-        if (vis) shown++;
-      }
-      count.textContent = `${shown} of ${inv.length}`;
-    };
-    filter.addEventListener('input', apply);
-    onlyChanged.addEventListener('change', apply);
-    apply();
-    return this.section(`Inventory (${inv.length})`, 'inventory',
-      el('div', { class: 'inv-controls' }, filter, el('label', { class: 'small' }, onlyChanged, ' changed only'), count),
-      el('table', { class: 'inv' },
-        el('thead', null, el('tr', null, el('th', { text: 'item' }), el('th', { text: 'quantity' }), el('th', { text: 'uid' }))),
-        tbody));
+    const { inventories, refs } = this.state;
+    if (!inventories.length) return null;
+    const tabs = el('div', { class: 'tabs', role: 'tablist' });
+    const panes = el('div');
+    inventories.forEach((inv, i) => {
+      const [label, desc] = INVENTORY_LABELS[inv.kind];
+      const used = inv.slots.filter(s => !s.empty).length;
+      const view = document.createElement('inventory-view');
+      view.bind(inv, refs);
+      view.hidden = i > 0;
+      const tab = el('button', { type: 'button', class: `tab${i ? '' : ' active'}`, role: 'tab', title: desc,
+        'aria-selected': String(!i), onclick: () => {
+          tabs.querySelectorAll('.tab').forEach(t => { t.classList.remove('active'); t.setAttribute('aria-selected', 'false'); });
+          tab.classList.add('active'); tab.setAttribute('aria-selected', 'true');
+          panes.querySelectorAll('inventory-view').forEach(v => { v.hidden = v !== view; });
+        } }, label, el('span', { class: 'tab-sub', text: `${used}/${inv.slots.length}` }), el('span', { class: 'badge edits', hidden: true }));
+      tab.view = view;
+      view.tab = tab;
+      tabs.append(tab);
+      panes.append(view);
+    });
+    return this.section('Inventories', 'inventories', tabs, panes);
   }
 
   // ---------------------------------------------------------------- state
-  controls() { return this.querySelectorAll('[data-orig]'); }
+  controls(root = this) { return root.querySelectorAll('[data-orig]'); }
 
   dirtyCount() {
     if (!this.state) return 0;
     let n = 0;
-    for (const c of this.controls()) if (changedValue(c) !== undefined) n++;
-    return n + this.querySelectorAll('.trait-chip[data-mode="add"], .trait-chip[data-mode="remove"]').length;
+    for (const c of this.controls()) if (!c.closest('[data-pending]') && changedValue(c) !== undefined) n++;
+    return n + this.querySelectorAll(PENDING).length;
   }
 
   refreshStatus() {
@@ -228,7 +231,7 @@ class WartalesEditor extends HTMLElement {
     let dirty = 0, invalid = 0;
     const perScope = new Map();
     const bump = node => {
-      for (const scope of [node.closest('unit-card'), node.closest('details.panel')]) {
+      for (const scope of [node.closest('unit-card'), node.closest('inventory-view')?.tab, node.closest('details.panel')]) {
         if (scope) perScope.set(scope, (perScope.get(scope) || 0) + 1);
       }
     };
@@ -238,36 +241,41 @@ class WartalesEditor extends HTMLElement {
       c.classList.toggle('changed', changed);
       c.classList.toggle('invalid', bad);
       if (bad) invalid++;
-      if (changed) { dirty++; bump(c); }
+      if (changed && !c.closest('[data-pending]')) { dirty++; bump(c); }
     }
-    for (const chip of this.querySelectorAll('.trait-chip[data-mode="add"], .trait-chip[data-mode="remove"]')) {
-      dirty++; bump(chip);
-    }
-    for (const scope of this.querySelectorAll('unit-card, details.panel')) {
-      const badge = scope.querySelector(':scope > summary .badge.edits, :scope > details > summary .badge.edits');
-      if (!badge) continue;
+    for (const p of this.querySelectorAll(PENDING)) { dirty++; bump(p); }
+    const plural = n => `${n} edit${n === 1 ? '' : 's'}`;
+    for (const badge of this.querySelectorAll('.badge.edits')) {
+      const scope = badge.closest('unit-card') || badge.closest('.tab') || badge.closest('details.panel');
       const n = perScope.get(scope) || 0;
       badge.hidden = !n;
-      badge.textContent = `${n} edit${n === 1 ? '' : 's'}`;
+      badge.textContent = plural(n);
     }
-    const plural = n => `${n} edit${n === 1 ? '' : 's'}`;
+    for (const a of this.nav.querySelectorAll('a')) {
+      const n = perScope.get(this.querySelector(`#${a.dataset.target}`)) || 0;
+      const count = a.querySelector('.nav-count');
+      count.hidden = !n;
+      count.textContent = n;
+    }
     this.status.className = `badge${invalid ? ' error' : dirty ? ' changed' : ''}`;
     this.status.textContent = invalid ? `${plural(dirty)} · ${invalid} invalid` : dirty ? `${plural(dirty)} pending` : 'no edits';
     this.downloadBtn.disabled = !dirty || invalid > 0;
     this.downloadBtn.title = invalid ? 'Fix the fields marked in red first' : dirty ? '' : 'Nothing to patch yet';
   }
 
-  resetEdits() {
-    for (const c of this.controls()) resetControl(c);
-    for (const chip of this.querySelectorAll('.trait-chip[data-mode="add"]')) chip.querySelector('button')?.click();
-    for (const chip of this.querySelectorAll('.trait-chip[data-mode="remove"]')) chip.querySelector('button')?.click();
-    for (const card of this.querySelectorAll('unit-card')) card.classList.remove('resetting', 'removing');
-    this.result.replaceChildren();
+  // Undo every pending edit under `root` (the whole editor or one unit card).
+  resetEdits(root) {
+    for (const p of [...root.querySelectorAll('[data-pending]')]) p._undo?.();
+    resetChips(root);
+    for (const c of this.controls(root)) { resetControl(c); c.dispatchEvent(new Event('change')); }
+    for (const card of root.matches?.('unit-card') ? [root] : root.querySelectorAll('unit-card')) card.classList.remove('resetting', 'removing');
+    root.querySelectorAll('tr.removing').forEach(r => r.classList.remove('removing'));
+    if (root === this) this.result.replaceChildren();
     this.refreshStatus();
   }
 
   collectEdits() {
-    const e = { resources: {}, wanted: {}, paths: [], companions: [], inventory: [] };
+    const e = { resources: {}, wanted: {}, paths: [], companions: [], inventory: [], inventoryAdd: [] };
     const each = (role, fn) => {
       for (const c of this.querySelectorAll(`[data-role="${role}"]`)) {
         const v = changedValue(c);
@@ -277,10 +285,14 @@ class WartalesEditor extends HTMLElement {
     each('resource', (c, v) => { e.resources[c.dataset.name] = v; });
     each('wanted', (c, v) => { e.wanted[c.dataset.field] = v; });
     each('path', (c, v) => e.paths.push({ path: c.dataset.path, field: c.dataset.field, val: v }));
-    each('inv', (c, v) => e.inventory.push({ id: Number(c.dataset.id), name: c.dataset.name, qty: v }));
     for (const card of this.querySelectorAll('unit-card')) {
       const u = card.collect();
       if (u) e.companions.push(u);
+    }
+    for (const view of this.querySelectorAll('inventory-view')) {
+      const { inventory, inventoryAdd } = view.collect();
+      e.inventory.push(...inventory);
+      e.inventoryAdd.push(...inventoryAdd);
     }
     return e;
   }
@@ -292,8 +304,8 @@ class WartalesEditor extends HTMLElement {
     this.downloadBtn.disabled = true;
     this.downloadBtn.textContent = 'Patching…';
     try {
-      const { body, log, errors } = applyEdits(this.state.body, edits);
-      const verify = await packAndVerify(this.state, body, edits);
+      const { body, log, errors, placements } = applyEdits(this.state.body, edits);
+      const verify = await packAndVerify(this.state, body, edits, placements);
       if (errors.length || !verify.allOk) {
         this.showResult({ ok: false, log, lines: verify.lines });
         return;
@@ -313,8 +325,9 @@ class WartalesEditor extends HTMLElement {
   }
 
   showResult({ ok, log, lines, name, size }) {
-    const logBox = (title, rows) => rows.length ? [el('h3', { text: title }),
-      el('div', { class: 'log' }, rows.map(l => el('div', { class: l.ok ? 'ok' : 'err', text: `${l.ok ? '✓' : '✗'} ${l.msg}` })))] : null;
+    const logBox = (title, rows) => rows.length ? el('details', { class: 'sub', open: !ok },
+      el('summary', null, `${title} (${rows.length})`),
+      el('div', { class: 'log' }, rows.map(l => el('div', { class: l.ok ? 'ok' : 'err', text: `${l.ok ? '✓' : '✗'} ${l.msg}` })))) : null;
     this.result.replaceChildren(el('section', { class: 'panel result-panel' },
       el('h2', { text: ok ? 'Patched save downloaded' : 'Patch failed — nothing was downloaded' }),
       ok

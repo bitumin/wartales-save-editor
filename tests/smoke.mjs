@@ -10,9 +10,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { unpack, varintWidth } from '../web/js/codec.js';
 import {
-  ALL_TREE_SKILLS, RESOURCES, TRAIT_OPTIONS, PERSONALITY_VALUES, UNIT_FLAG_BITS, itemOptionsFor,
+  ALL_TREE_SKILLS, RESOURCES, TRAIT_OPTIONS, PERSONALITY_VALUES, UNIT_FLAG_BITS, addableItems, itemOptionsFor,
+  itemsForSlot,
 } from '../web/js/catalog.js';
-import { scanResources, findTeamInventory } from '../web/js/save/resources.js';
+import { scanResources } from '../web/js/save/resources.js';
+import { findInventories, uidReferencedElsewhere } from '../web/js/save/inventory.js';
 import { enumerateCompanions, rosterRemovalBlocker, sumUpgrades } from '../web/js/save/unit.js';
 import { findProgress, findWanted } from '../web/js/save/world.js';
 import { applyEdits, packAndVerify } from '../web/js/save/apply.js';
@@ -40,16 +42,31 @@ for (const f of files) {
   const body = state.body;
   const comps = enumerateCompanions(body);
   const res = scanResources(body, RESOURCES.map(([n]) => n));
-  const inv = findTeamInventory(body);
+  const invs = findInventories(body);
+  const items = invs.reduce((n, i) => n + i.slots.filter(x => !x.empty).length, 0);
   const wanted = findWanted(body);
   const prog = findProgress(body);
 
-  const edits = { resources: {}, wanted: {}, paths: [], companions: [], inventory: [] };
+  const edits = { resources: {}, wanted: {}, paths: [], companions: [], inventory: [], inventoryAdd: [] };
   for (const r of res) edits.resources[r.name] = nudge(r.value, 0, 1e8);
   if (wanted) Object.assign(edits.wanted, { current: wanted.current + 0.1, active: !wanted.active });
   const p0 = prog?.pathInfo.find(p => p.path);
   if (p0) edits.paths.push({ path: p0.path, field: 'xp', val: nudge(p0.xp, 0, 1e7) });
-  if (inv.length) edits.inventory.push({ id: inv[0].id, name: inv[0].name, qty: nudge(inv[0].qty, 0, 1e8) });
+  // Inventories: change a stack, level up a piece of gear, remove one item,
+  // and add a stackable plus a weapon into empty slots.
+  const used = new Set();
+  const pickSlot = pred => { for (const i of invs) for (const sl of i.slots) if (!sl.empty && !used.has(i.id + sl.index) && pred(sl, i)) { used.add(i.id + sl.index); return [i, sl]; } return []; };
+  const [si, stack] = pickSlot(sl => sl.item.subclass === 'Item' && nudge(sl.qty, 1, 1e8) !== sl.qty);
+  if (stack) edits.inventory.push({ inv: si.id, slot: stack.index, name: stack.item.item_kind, qty: nudge(stack.qty, 1, 1e8) });
+  const [gi, gear] = pickSlot(sl => sl.item.level_off != null);
+  if (gear) edits.inventory.push({ inv: gi.id, slot: gear.index, name: gear.item.item_kind, level: nudge(gear.item.level, 1, 15) });
+  const [ri, rm] = pickSlot(sl => !uidReferencedElsewhere(body, sl.item.uid, sl.itemOff));
+  if (rm) edits.inventory.push({ inv: ri.id, slot: rm.index, name: rm.item.item_kind, remove: true });
+  const carried = invs.find(i => i.id === 'carried');
+  const free = carried ? carried.slots.filter(x => x.empty).length + (ri === carried ? 1 : 0) : 0;
+  const all = addableItems();
+  if (free >= 1) edits.inventoryAdd.push({ inv: 'carried', kind: all.find(([t]) => t === 'Component')[1][0], qty: 3 });
+  if (free >= 2) edits.inventoryAdd.push({ inv: 'carried', kind: all.find(([t]) => t === 'Sword')[1][0], level: 4, quality: 2 });
 
   const allTraits = TRAIT_OPTIONS.flatMap(([, names]) => names);
   const edited = new Set();
@@ -69,6 +86,8 @@ for (const f of files) {
     }
     const w = c.slots.find(s => s.kind === 'new' && s.level_off != null);
     if (w) cp.equip = [{ slot: w.slot, field: 'level', val: nudge(w.level, 0, 1e6) }];
+    const empty = c.slots.find(s => s.kind === 'null' && itemsForSlot(s.slot));
+    if (empty) cp.equipAdd = { [empty.slot]: { kind: itemsForSlot(empty.slot)[0][1][0], level: 3, quality: 1 } };
     const swap = c.slots.find(s => s.kind === 'new' && itemOptionsFor(s.item_kind));
     if (swap) cp.equipKinds = { [swap.slot]: itemOptionsFor(swap.item_kind).flatMap(([, ids]) => ids).find(id => id !== swap.item_kind) };
     if (c.learntSkills) {
@@ -86,8 +105,8 @@ for (const f of files) {
   const removable = comps.find(c => !edited.has(c.key) && !rosterRemovalBlocker(body, comps, c));
   if (removable) { edits.companions.push({ key: removable.key, name: removable.name, remove: true }); edited.add(removable.key); }
 
-  const { body: out, errors } = applyEdits(body, edits);
-  const verify = await packAndVerify(state, out, edits);
+  const { body: out, errors, placements } = applyEdits(body, edits);
+  const verify = await packAndVerify(state, out, edits, placements);
   const after = enumerateCompanions(out);
   const untouched = comps.filter(c => !edited.has(c.key) && c.name !== removable?.name);
   const drift = untouched.filter(c => {
@@ -98,7 +117,7 @@ for (const f of files) {
   const ok = !errors.length && verify.allOk && !drift.length;
   if (!ok) failed++;
   const ms = Math.round(performance.now() - t0);
-  console.log(`${ok ? '✓' : '✗'} ${f}: ${comps.length} units, ${res.length} resources, ${inv.length} items, `
+  console.log(`${ok ? '✓' : '✗'} ${f}: ${comps.length} units, ${res.length} resources, ${items} items in ${invs.map(i => i.id).join('/')}, `
     + `${verify.lines.length} checks${removable ? ', 1 removal' : ''}${twin ? `, twin ${twin.key}` : ''} (${ms} ms)`);
   for (const e of errors) console.log(`    apply: ${e}`);
   for (const l of verify.lines) if (!l.ok) console.log(`    verify: ${l.msg}`);

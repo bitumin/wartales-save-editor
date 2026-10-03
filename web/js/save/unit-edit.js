@@ -6,7 +6,8 @@ import {
   clidBytes, concatBytes, encodeString, encodeVarint, findAll, indexOfBytes, readVarint, spliceBytes,
   varintWidth, viewOf, writeVarintInPlace,
 } from '../codec.js';
-import { BASE_CLASS, PERSONALITY_VALUES } from '../catalog.js';
+import { BASE_CLASS, PERSONALITY_VALUES, itemSubclassFor } from '../catalog.js';
+import { encodeNewItem, uidReferencedElsewhere } from './inventory.js';
 import { LIMITS } from '../limits.js';
 import {
   ITEM_CLIDS, UNIT_TRAIT_CLID, findAllunitsArray, looksLikeSkill, rosterRemovalBlocker, unitUidStart,
@@ -255,4 +256,29 @@ export function removeUnit(body, comps, comp) {
   // Unit first: the length prefix precedes it and may change width.
   const out = spliceBytes(body, start, end, new Uint8Array(0));
   return spliceBytes(out, arr.len_off, arr.len_off + arr.len_width, encodeVarint(arr.count));
+}
+
+// =========================================================
+//  EQUIP / UNEQUIP
+// =========================================================
+// Put a brand-new item into an empty equipment slot.
+export function equipNewItem(body, comp, slotName, kind, { level = 1, quality = 0 } = {}) {
+  const s = comp.slots.find(x => x.slot === slotName);
+  if (!s) throw new Error(`${comp.name}.${slotName}: slot not located`);
+  if (s.kind !== 'null') throw new Error(`${comp.name}.${slotName}: slot is not empty`);
+  const subclass = itemSubclassFor(kind);
+  if (!subclass) throw new Error(`${kind}: this item kind can't be created`);
+  const uid = maxObservedUid(body) + 1;
+  if (uid > 0x7fffffff - 1) throw new Error('no free object uid available');
+  return { body: spliceBytes(body, s.start_off, s.next_off, encodeNewItem(uid, kind, subclass, { level, quality })), uid };
+}
+
+// Empty an equipment slot. The item is dropped from the save, so this is
+// refused when its uid is referenced anywhere else.
+export function unequipItem(body, comp, slotName) {
+  const s = comp.slots.find(x => x.slot === slotName);
+  if (!s || s.kind !== 'new') throw new Error(`${comp.name}.${slotName}: no item to remove`);
+  if (uidReferencedElsewhere(body, s.uid, s.start_off))
+    throw new Error(`${comp.name}.${slotName}: ${s.item_kind} is referenced elsewhere in the save — removal refused`);
+  return spliceBytes(body, s.start_off, s.next_off, new Uint8Array([0x00]));
 }

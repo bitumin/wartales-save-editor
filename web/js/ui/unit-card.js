@@ -3,24 +3,27 @@
 
 import { el, option } from '../dom.js';
 import {
-  ALL_TREE_SKILLS, BASE_STATS, KNOWN_FLAGS_MASK, OTHER_CLASSES, PERSONALITY_VALUES,
-  RECRUITABLE_CLASSES, STARTER_CLASSES, TRAIT_OPTIONS, UNIT_FLAG_BITS, UNIT_FLAG_NAMES,
-  UNIT_RANK_NAMES, className, classTree, isPassiveSkill, itemName, itemOptionsFor,
-  personalityName, skillName, traitName,
+  ALL_TREE_SKILLS, BASE_STATS, KNOWN_FLAGS_MASK, PERSONALITY_VALUES, RECRUITABLE_CLASSES,
+  TRAIT_OPTIONS, UNIT_FLAG_BITS, UNIT_FLAG_NAMES, UNIT_RANK_NAMES, className, classTree,
+  isPassiveSkill, itemName, itemOptionsFor, itemQualityMax, itemsForSlot, personalityName,
+  skillName, traitName,
 } from '../catalog.js';
-import { anyWidthRange, inPlaceIntRange, LIMITS } from '../limits.js';
+import { anyWidthRange, capped, GAME, inPlaceIntRange, LIMITS } from '../limits.js';
 import { varintWidth } from '../codec.js';
 import { sumUpgrades } from '../save/unit.js';
 import { UNIT_INT_FIELDS } from '../save/unit-edit.js';
 import { chipEditor, pendingChips } from './chips.js';
 import { changedValue, checkbox, field, intInput, trackedSelect } from './fields.js';
+import { picker } from './picker.js';
+import { SLOT_LABELS, classGroups, itemGroups, itemOption } from './options.js';
 
-const INT_FIELDS = [['level', 'Level'], ['ap', 'Aptitude'], ['xp', 'XP'],
+const INT_FIELDS = [['level', 'Level'], ['xp', 'XP'], ['ap', 'Aptitude'],
                     ['usedAp', 'Used aptitude'], ['usedUpg', 'Used upgrades']];
-const labelWithId = (name, id) => name === id ? id : `${name} (${id})`;
+const GAME_CAP = { level: GAME.unitLevel };
+const STAT_SHORT = { Strength: 'STR', Dexterity: 'DEX', Constitution: 'CON', Willpower: 'WIL', Movement: 'MOV', CritHitPercent: 'CRIT %' };
 
 export class UnitCard extends HTMLElement {
-  // ctx: { removalBlocker: string|null, open: bool }
+  // ctx: { removalBlocker: string|null, open: bool, refs: uid → occurrences }
   bind(comp, ctx) {
     this.comp = comp;
     this.ctx = ctx;
@@ -35,115 +38,88 @@ export class UnitCard extends HTMLElement {
     this.dataset.key = c.key;
     const details = el('details', { class: 'unit', open: this.ctx.open });
     const summary = el('summary', null,
-      el('span', { class: 'idx', text: `#${c.idx}` }),
       el('span', { class: 'name', text: c.name }),
       el('span', { class: 'kind', text: c.kind ? className(c.kind) : '—', title: c.kind }),
       el('span', { class: 'lvl', text: `Lv ${c.level}` }),
-      c.woman ? el('span', { class: 'badge', text: '♀', title: 'female' }) : null,
-      c.is_prisoner ? el('span', { class: 'badge prisoner', text: 'prisoner' }) : null,
+      c.woman ? el('span', { class: 'tag', text: '♀', title: 'female' }) : null,
+      c.is_prisoner ? el('span', { class: 'tag prisoner', text: 'prisoner' }) : null,
       el('span', { class: 'badge edits', hidden: true }));
-    details.append(summary, el('div', { class: 'unit-body' }, this.renderBody()));
+    details.append(summary, el('div', { class: 'unit-body' },
+      el('div', { class: 'unit-col' }, this.renderIdentity(), this.renderProgress(), this.renderStats(), this.renderSkills()),
+      el('div', { class: 'unit-col' }, this.renderEquipment(), this.renderProfessions(), this.renderTraits()),
+      el('div', { class: 'unit-foot' }, this.renderFlags(), this.renderActions())));
     this.append(details);
   }
 
-  renderBody() {
-    const c = this.comp;
-    const parts = [];
+  section(title, ...body) {
+    return el('section', { class: 'unit-sec' }, el('h3', { text: title }), body);
+  }
 
-    // ---- Identity: class, rank, personality
-    const classOpts = [
-      c.kind && !RECRUITABLE_CLASSES.has(c.kind) && !OTHER_CLASSES.includes(c.kind)
-        ? option(c.kind, `${c.kind} (current)`) : null,
-      ...STARTER_CLASSES.map(([group, ids]) => el('optgroup', { label: group },
-        ids.map(id => option(id, labelWithId(className(id), id))))),
-      el('optgroup', { label: 'Other classes (enemy, faction, story)' },
-        OTHER_CLASSES.map(id => option(id, labelWithId(className(id), id)))),
-    ];
+  renderIdentity() {
+    const c = this.comp;
+    const cls = picker({ groups: classGroups(c.kind), value: c.kind, placeholder: 'Class', label: 'Class', data: { role: 'class' } });
+    const note = el('p', { class: 'hint warn-text', hidden: true,
+      text: "Not a recruitable class; the game may not support it on party members. Test the save." });
+    cls.addEventListener('change', () => { note.hidden = RECRUITABLE_CLASSES.has(cls.value) || cls.value === cls.dataset.orig; });
     const pers = c.personality == null
       ? trackedSelect([option('', '(none)')], '', { disabled: true, title: "This unit has no personality; adding one isn't supported" })
       : trackedSelect(PERSONALITY_VALUES.map(v => option(v, personalityName(v))), c.personality, { data: { role: 'personality' } });
-    const classSel = trackedSelect(classOpts, c.kind, { data: { role: 'class' } });
-    const classNote = el('span', { class: 'hint', hidden: true,
-      text: 'Not a recruitable class: the game may not support it on party members. Test the save.' });
-    classSel.addEventListener('change', () => {
-      classNote.hidden = RECRUITABLE_CLASSES.has(classSel.value) || classSel.value === classSel.dataset.orig;
-    });
-    parts.push(el('div', { class: 'grid identity' },
-      el('label', { class: 'field' }, el('span', { class: 'field-label', text: 'Class' }), classSel, classNote),
+    return el('div', { class: 'grid g3 identity' },
+      el('label', { class: 'field span2' }, el('span', { class: 'field-label', text: 'Class' }), cls, note),
       field('Rank', trackedSelect(UNIT_RANK_NAMES.map((n, i) => option(String(i), n)), String(c.rank), { data: { role: 'rank' } })),
-      field('Personality', pers)));
+      field('Personality', pers));
+  }
 
-    // ---- Progression ints
-    parts.push(el('div', { class: 'grid ints' }, INT_FIELDS.map(([f, label]) =>
-      field(label, intInput(c[f], inPlaceIntRange(c[f], UNIT_INT_FIELDS[f]), { data: { role: 'int', field: f } })))));
+  renderProgress() {
+    const c = this.comp;
+    return el('div', { class: 'grid g5' }, INT_FIELDS.map(([f, label]) => {
+      const parser = UNIT_INT_FIELDS[f];
+      const r = inPlaceIntRange(c[f], GAME_CAP[f] ? capped(c[f], GAME_CAP[f], parser) : parser);
+      return field(label, intInput(c[f], r, { data: { role: 'int', field: f } }));
+    }));
+  }
 
-    // ---- Stat bonuses (st.Unit.upgrades) and learnt skills
-    if (c.upgrades_lp1_off == null) {
-      parts.push(el('p', { class: 'warn', text: 'Stat bonuses and skills could not be located for this unit; editing them and reset are disabled.' }));
-    } else {
-      parts.push(el('h3', { text: 'Stat bonuses' }),
-        el('div', { class: 'grid stats' }, BASE_STATS.map(([, attr]) =>
-          field(attr.replace('CritHitPercent', 'Crit %'),
-                intInput(sumUpgrades(c, attr), anyWidthRange(LIMITS.upgradeValue), { data: { role: 'stat', attr } })))));
-      const statNames = new Set(BASE_STATS.map(([, a]) => a));
-      const extra = c.upgrades.filter(e => !statNames.has(e.a));
-      if (extra.length) parts.push(el('p', { class: 'muted small',
-        text: 'Other bonuses (kept as is): ' + extra.map(e => `${e.a ?? '·'} ${e.v >= 0 ? '+' : ''}${e.v}${e.base ? '' : '*'}`).join(', ') }));
-      parts.push(this.renderSkills());
-    }
-
-    parts.push(this.renderEquipment());
-    if (c.post) parts.push(this.renderProfessions(), this.renderTraits());
-    else parts.push(el('p', { class: 'warn', text: 'Traits and professions could not be located for this unit.' }));
-    parts.push(this.renderFlags(), this.renderActions());
-    return parts;
+  renderStats() {
+    const c = this.comp;
+    if (c.upgrades_lp1_off == null)
+      return el('p', { class: 'warn', text: 'Stat bonuses and skills could not be located; editing them and reset are disabled.' });
+    const statNames = new Set(BASE_STATS.map(([, a]) => a));
+    const extra = c.upgrades.filter(e => !statNames.has(e.a));
+    return this.section('Stat bonuses',
+      el('div', { class: 'grid g6' }, BASE_STATS.map(([, attr]) =>
+        field(STAT_SHORT[attr], intInput(sumUpgrades(c, attr), anyWidthRange(LIMITS.upgradeValue),
+          { data: { role: 'stat', attr }, title: `${attr} bonus from level-ups` })))),
+      extra.length ? el('p', { class: 'muted small',
+        text: 'Other bonuses (kept): ' + extra.map(e => `${e.a ?? '·'} ${e.v >= 0 ? '+' : ''}${e.v}${e.base ? '' : '*'}`).join(', ') }) : null);
   }
 
   renderSkills() {
     const c = this.comp;
+    if (c.upgrades_lp1_off == null) return null;
     const tree = classTree(c.kind);
-    const skillLabel = id => `${skillName(id)}${isPassiveSkill(id) ? ' (passive)' : ''}`;
+    const label = id => skillName(id);
+    const hint = id => [isPassiveSkill(id) ? 'passive' : 'active', tree.find(([s]) => s === id)?.[1] != null ? `Lv ${tree.find(([s]) => s === id)[1]}` : ''].filter(Boolean).join(' · ');
     const groups = [
       tree.length ? [`${className(c.kind)} tree`, tree.map(([id]) => id)] : null,
       ['All active skills', ALL_TREE_SKILLS.filter(id => !isPassiveSkill(id))],
       ['All passive skills', ALL_TREE_SKILLS.filter(isPassiveSkill)],
     ].filter(Boolean);
-    return [
-      el('h3', { text: 'Learnt skills' }),
-      chipEditor({
-        items: c.learntSkills.map(id => ({ id })), groups, label: skillLabel, role: 'skill',
-        max: LIMITS.skillEntries, placeholder: 'Learn a skill…', onChange: () => this.changed(),
-      }),
-      el('p', { class: 'muted small', text: 'Skills picked on level-up. Skills from another class tree are written as-is; check them in-game.' }),
-    ];
+    return this.section('Learnt skills',
+      chipEditor({ items: c.learntSkills.map(id => ({ id })), groups, label, hint, role: 'skill',
+        max: LIMITS.skillEntries, placeholder: 'Learn a skill…', onChange: () => this.changed() }));
   }
 
   renderEquipment() {
     const c = this.comp;
-    if (!c.slots.some(s => s.kind === 'new')) return null;
-    const rows = c.slots.map(s => {
-      if (s.kind !== 'new') return el('tr', { class: 'empty' },
-        el('th', { text: s.slot }), el('td', { colspan: 3, text: s.kind === 'null' ? '(empty)' : `(shared item #${s.uid})` }));
-      const groups = itemOptionsFor(s.item_kind);
-      const known = groups?.some(([, ids]) => ids.includes(s.item_kind));
-      const kindCell = groups
-        ? trackedSelect([
-            known ? null : option(s.item_kind, labelWithId(itemName(s.item_kind), s.item_kind)),
-            ...groups.map(([type, ids]) => el('optgroup', { label: type },
-              ids.map(id => option(id, labelWithId(itemName(id), id))))),
-          ], s.item_kind, { data: { role: 'equip-kind', slot: s.slot }, 'aria-label': `${s.slot} item` })
-        : el('span', { class: 'mono', text: labelWithId(itemName(s.item_kind), s.item_kind), title: `${s.subclass} — kind not editable` });
-      const num = f => s[`${f}_off`] == null ? el('span', { class: 'muted', text: '—' })
-        : intInput(s[f], inPlaceIntRange(s[f], f === 'level' ? LIMITS.itemLevel : LIMITS.itemQuality),
-                   { data: { role: 'equip', slot: s.slot, field: f }, 'aria-label': `${s.slot} ${f}`, placeholder: f });
-      return el('tr', null, el('th', { text: s.slot }), el('td', null, kindCell), el('td', null, num('level')), el('td', null, num('quality')));
-    });
+    if (c.slots.length !== 9) return el('p', { class: 'warn', text: 'Equipment could not be located for this unit.' });
+    const rows = c.slots.map(s => s.kind === 'new' ? this.filledSlotRow(s) : this.emptySlotRow(s));
     const bulk = f => {
-      const inp = el('input', { type: 'number', min: 0, step: 1, placeholder: 'all', 'aria-label': `set every ${f}` });
+      const inp = el('input', { type: 'number', min: 0, step: 1, placeholder: 'all', 'aria-label': `set every item's ${f}` });
       inp.addEventListener('change', () => {
         const v = Number(inp.value);
         if (inp.value === '' || !Number.isInteger(v)) return;
-        for (const t of this.querySelectorAll(`input[data-role="equip"][data-field="${f}"]`)) {
+        for (const t of this.querySelectorAll(`input[data-field="${f}"][data-role="equip"], input[data-field="${f}"][data-role="equip-new"]`)) {
+          if (t.disabled) continue;
           t.value = String(v);
           t.dispatchEvent(new Event('change', { bubbles: true }));   // clamps per field
         }
@@ -151,45 +127,103 @@ export class UnitCard extends HTMLElement {
       });
       return inp;
     };
-    rows.push(el('tr', { class: 'bulk' }, el('th', { text: 'set all' }), el('td'),
-      el('td', null, bulk('level')), el('td', null, bulk('quality'))));
-    return [el('h3', { text: 'Equipment' }),
+    return this.section('Equipment',
       el('table', { class: 'equip' },
-        el('thead', null, el('tr', null, el('th'), el('th', { text: 'item' }), el('th', { text: 'level' }), el('th', { text: 'quality' }))),
-        el('tbody', null, rows))];
+        el('thead', null, el('tr', null, el('th'), el('th', { text: 'Item' }), el('th', { text: 'Lv' }), el('th', { text: 'Q', title: 'Quality (stars)' }), el('th'))),
+        el('tbody', null, rows),
+        el('tfoot', null, el('tr', null, el('th', { text: 'Set all' }), el('td'), el('td', null, bulk('level')), el('td', null, bulk('quality')), el('td')))));
+  }
+
+  levelInput(cur, attrs) {
+    return intInput(cur, inPlaceIntRange(cur, capped(cur, GAME.itemLevel, LIMITS.itemLevel)), attrs);
+  }
+
+  qualityInput(cur, kind, attrs) {
+    const max = itemQualityMax(kind);
+    if (max === 0 && !cur) return el('span', { class: 'muted', text: '—', title: "Legendary items can't be improved" });
+    return intInput(cur, inPlaceIntRange(cur, capped(cur, [0, max], LIMITS.itemQuality)),
+      { ...attrs, title: 'Quality: 0 = base, 1–3 = improvement stars' });
+  }
+
+  filledSlotRow(s) {
+    const groups = itemOptionsFor(s.item_kind);
+    const kindCell = groups
+      ? picker({ groups: itemGroups(groups), value: s.item_kind, label: `${SLOT_LABELS[s.slot]} item`, data: { role: 'equip-kind', slot: s.slot } })
+      : el('span', { class: `item-name ${itemOption(s.item_kind).cls}`, text: itemName(s.item_kind), title: `${s.item_kind} — can't be swapped` });
+    const num = f => s[`${f}_off`] == null ? el('span', { class: 'muted', text: '—' })
+      : f === 'level' ? this.levelInput(s.level, { data: { role: 'equip', slot: s.slot, field: 'level' }, 'aria-label': `${s.slot} level` })
+      : this.qualityInput(s.quality, s.item_kind, { data: { role: 'equip', slot: s.slot, field: 'quality' }, 'aria-label': `${s.slot} quality` });
+    const referenced = (this.ctx.refs?.get(s.uid) || 0) > 1 || s.uid < 0x80;
+    const unequip = el('label', { class: 'x-toggle', title: referenced
+        ? "This item is referenced elsewhere in the save, so it can't be removed safely" : 'Remove this item from the slot' },
+      checkbox(false, { data: { role: 'unequip', slot: s.slot }, disabled: referenced }), '×');
+    const row = el('tr', null, el('th', { text: SLOT_LABELS[s.slot], title: s.slot }), el('td', null, kindCell),
+      el('td', null, num('level')), el('td', null, num('quality')), el('td', null, unequip));
+    unequip.querySelector('input').addEventListener('change', e => row.classList.toggle('removing', e.target.checked));
+    return row;
+  }
+
+  emptySlotRow(s) {
+    const row = el('tr', { class: 'empty' }, el('th', { text: SLOT_LABELS[s.slot], title: s.slot }));
+    const options = s.kind === 'null' ? itemsForSlot(s.slot) : null;
+    const reset = () => {
+      delete row.dataset.pending; delete row.dataset.addKind;
+      row.classList.add('empty'); row.classList.remove('adding');
+      row.replaceChildren(row.firstChild, ...cells());
+      this.changed();
+    };
+    const cells = () => {
+      if (!options) return [el('td', { colspan: 4, class: 'muted', text: s.kind === 'null' ? '(empty)' : `(shared item #${s.uid})` })];
+      const add = picker({ action: true, groups: itemGroups(options), placeholder: '+ Equip…', label: `Equip ${SLOT_LABELS[s.slot]}` });
+      add.addEventListener('pick', e => {
+        const kind = e.detail.id;
+        row.dataset.pending = '1'; row.dataset.addKind = kind;
+        row.classList.remove('empty'); row.classList.add('adding');
+        row._undo = reset;
+        const cancel = el('button', { type: 'button', class: 'chip-x', text: '×', title: 'Cancel', onclick: reset });
+        row.replaceChildren(row.firstChild,
+          el('td', null, el('span', { class: `item-name ${itemOption(kind).cls}`, text: itemName(kind), title: kind }), el('span', { class: 'tag new', text: 'new' })),
+          el('td', null, this.levelInput(1, { data: { role: 'equip-new', field: 'level' }, 'aria-label': 'level' })),
+          el('td', null, this.qualityInput(0, kind, { data: { role: 'equip-new', field: 'quality' }, 'aria-label': 'quality' })),
+          el('td', null, cancel));
+        this.changed();
+      });
+      return [el('td', { colspan: 4 }, add)];
+    };
+    row.append(...cells());
+    row.dataset.slot = s.slot;
+    return row;
   }
 
   renderProfessions() {
     const post = this.comp.post;
+    if (!post) return null;
     const traits = new Map(post.traits.filter(t => t.kind === 'new').map(t => [t.trait_kind, t]));
     const jobs = new Map(post.jobsLevel.map(j => [j.job, j]));
     const names = new Set([...jobs.keys(), ...[...traits].filter(([, t]) => t.level > 0 || t.xp > 0).map(([n]) => n)]);
     if (!names.size) return null;
-    return [el('h3', { text: 'Professions' }), el('div', { class: 'grid ints' }, [...names].sort().map(n => {
+    return this.section('Professions', el('div', { class: 'grid g3' }, [...names].sort().map(n => {
       const t = traits.get(n), j = jobs.get(n);
       const cur = j?.level ?? t.level;
       const mixed = t && j && varintWidth(t.level) !== varintWidth(j.level);
-      return field(traitName(n), intInput(cur, inPlaceIntRange(cur, LIMITS.jobLevel),
-        { data: { role: 'prof', name: n }, disabled: mixed, title: n }));
-    }))];
+      return field(traitName(n), intInput(cur, inPlaceIntRange(cur, capped(cur, GAME.jobLevel, LIMITS.jobLevel)),
+        { data: { role: 'prof', name: n }, disabled: mixed, title: `${n}: level 0–5` }));
+    })));
   }
 
   renderTraits() {
     const post = this.comp.post;
+    if (!post) return el('p', { class: 'warn', text: 'Traits could not be located for this unit.' });
     const items = post.traits.filter(t => t.kind === 'new').map(t => ({
       id: t.trait_kind,
       locked: t.hasEmbeddedUnit ? 'Links to another unit; removing it would corrupt the save' : null,
     }));
     const hidden = post.partial ? post.declaredTraits - post.traits.length : 0;
-    return [
-      el('h3', { text: 'Traits' }),
-      chipEditor({
-        items, groups: TRAIT_OPTIONS, label: traitName, role: 'trait',
-        max: LIMITS.traitEntries - hidden, placeholder: 'Add a trait…', onChange: () => this.changed(),
-      }),
+    return this.section('Traits',
+      chipEditor({ items, groups: TRAIT_OPTIONS, label: traitName, role: 'trait',
+        max: LIMITS.traitEntries - hidden, placeholder: 'Add a trait…', onChange: () => this.changed() }),
       hidden > 0 ? el('p', { class: 'muted small', text: `+${hidden} more trait${hidden === 1 ? '' : 's'} stored after the linked unit `
-        + "can't be read, so they aren't shown. They're kept as they are; adding and removing the traits above is safe." }) : null,
-    ];
+        + "can't be read, so they aren't shown. They're kept as they are; adding and removing the traits above is safe." }) : null);
   }
 
   renderFlags() {
@@ -219,7 +253,9 @@ export class UnitCard extends HTMLElement {
         reset, ' Reset build'),
       el('label', { class: 'danger-label', title: blocker ? `Can't remove: ${blocker}` : 'Remove this unit from the party roster' },
         remove, ' Remove from party'),
-      blocker ? el('span', { class: 'muted small', text: `(removal unavailable: ${blocker})` }) : null);
+      blocker ? el('span', { class: 'muted small', text: `(removal unavailable: ${blocker})` }) : null,
+      el('button', { type: 'button', class: 'small ghost undo-unit', text: 'Undo changes to this unit',
+        onclick: () => this.dispatchEvent(new CustomEvent('undo-scope', { bubbles: true })) }));
   }
 
   collect() {
@@ -239,13 +275,23 @@ export class UnitCard extends HTMLElement {
       for (const inp of q(role)) { const v = changedValue(inp); if (v !== undefined) m[keyOf(inp)] = v; }
       return Object.keys(m).length ? m : null;
     };
+    const unequip = q('unequip').filter(cb => cb.checked).map(cb => cb.dataset.slot);
+    if (unequip.length) set('unequip', unequip);
+    const skip = new Set(unequip);
     const ints = gather('int', i => i.dataset.field); if (ints) set('ints', ints);
     const stats = gather('stat', i => i.dataset.attr); if (stats) set('stats', stats);
     const profs = gather('prof', i => i.dataset.name); if (profs) set('professions', profs);
-    const kinds = gather('equip-kind', i => i.dataset.slot); if (kinds) set('equipKinds', kinds);
-    const equip = q('equip').map(i => ({ slot: i.dataset.slot, field: i.dataset.field, val: changedValue(i) }))
-                            .filter(e => e.val !== undefined);
+    const kinds = gather('equip-kind', i => i.dataset.slot);
+    if (kinds) { for (const s of skip) delete kinds[s]; if (Object.keys(kinds).length) set('equipKinds', kinds); }
+    const equip = q('equip').filter(i => !skip.has(i.dataset.slot))
+      .map(i => ({ slot: i.dataset.slot, field: i.dataset.field, val: changedValue(i) })).filter(e => e.val !== undefined);
     if (equip.length) set('equip', equip);
+    const adds = {};
+    for (const row of this.querySelectorAll('tr[data-add-kind]')) {
+      const num = f => { const i = row.querySelector(`[data-field="${f}"]`); return i ? Number(i.value) : 0; };
+      adds[row.dataset.slot] = { kind: row.dataset.addKind, level: num('level'), quality: num('quality') };
+    }
+    if (Object.keys(adds).length) set('equipAdd', adds);
 
     for (const [role, addKey, removeKey] of [['trait', 'traitAdd', 'traitRemove'], ['skill', 'skillAdd', 'skillRemove']]) {
       const add = pendingChips(this, role, 'add'), rm = pendingChips(this, role, 'remove');

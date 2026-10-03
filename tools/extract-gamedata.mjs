@@ -74,6 +74,9 @@ const itemNames = namesOf('item');
 // Some names embed other items: "<item>OilProcPoison1</item> Concentrate".
 for (const [id, n] of Object.entries(itemNames))
   itemNames[id] = n.replace(/<item>([^<]+)<\/item>/g, (_, ref) => itemNames[ref] ?? ref).replace(/<[^>]+>/g, '').trim();
+// Recipes have no name of their own; the game shows the crafted item's.
+for (const l of sheet('item'))
+  if (l.type === 'Recipe' && !itemNames[l.id] && itemNames[l.props?.refItem]) itemNames[l.id] = `Recipe: ${itemNames[l.props.refItem]}`;
 
 const skillLines = new Map(sheet('skill').map(l => [l.id, l]));
 const PASSIVE_MODES = new Set([2, 6]);   // Passive, WorldPassive
@@ -88,6 +91,8 @@ const skills = Object.fromEntries([...treeSkills].sort().map(id =>
   [id, [skillNames[id] || '', PASSIVE_MODES.has(skillLines.get(id).mode) ? 1 : 0]]));
 
 const itemTypes = Object.fromEntries(sheet('item').filter(l => l.type && itemNames[l.id]).map(l => [l.id, l.type]));
+// item id → rarity (1 Uncommon, 2 Rare, 3 Legendary); Common items are omitted.
+const itemRarity = Object.fromEntries(sheet('item').filter(l => l.rarity > 0 && itemNames[l.id]).map(l => [l.id, l.rarity]));
 const typeParents = Object.fromEntries(sheet('itemType').filter(l => l.parentType).map(l => [l.id, l.parentType]));
 
 const meta = { lang, source: path.basename(pakPath), traits: sheet('trait').length, classes: sheet('unitClass').length,
@@ -110,6 +115,7 @@ export const CLASS_TREES = ${JSON.stringify(classTrees)};
 // item id → item type, for named items only; item type → parent type.
 export const ITEM_TYPES = ${JSON.stringify(itemTypes)};
 export const ITEM_TYPE_PARENTS = ${JSON.stringify(typeParents)};
+export const ITEM_RARITY = ${JSON.stringify(itemRarity)};
 `;
 const outFile = path.resolve(import.meta.dirname, '../web/js/gamedata.js');
 fs.writeFileSync(outFile, js);

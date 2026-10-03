@@ -67,3 +67,16 @@ export function describeRange({ min, max, width }) {
   if (width === 5 && min < 0) return `${fmt(min)} to −1, or 128 to ${fmt(max)}`;
   return `${fmt(min)} to ${fmt(max)}`;
 }
+
+// In-game caps from data.cdb (MaxLevelLock, MaxJobLevel, PathMaxLevel, the
+// quality star tiers). Inputs use these, widened to include whatever value
+// the save already holds so existing data is never flagged.
+export const GAME = {
+  unitLevel:   [1, 15],
+  jobLevel:    [0, 5],
+  pathLevel:   [0, 12],
+  itemLevel:   [1, 15],
+  itemQuality: [0, 3],
+};
+export const capped = (cur, game, parser) =>
+  [Math.max(parser[0], Math.min(game[0], cur)), Math.min(parser[1], Math.max(game[1], cur))];

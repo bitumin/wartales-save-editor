@@ -1,6 +1,6 @@
 # Wartales Save Editor
 
-A browser-based editor for Wartales `.dat` saves: resources (including Reputation, Fame and other DLC currencies when present), Wanted status, path progress, party members (any class, rank, personality, level/xp/aptitude, stat bonuses, learnt skills, equipment, professions, traits, unit flags, reset build, roster removal) and the team inventory. Traits, classes, skills and items are shown with their in-game English names. Saves are read, patched and re-signed entirely client-side; nothing is uploaded.
+A browser-based editor for Wartales `.dat` saves. It covers resources (including Reputation, Fame and other DLC currencies when present), Wanted status and path progress; party members (any class, rank, personality, level/XP/aptitude, stat bonuses, learnt skills, equipment including equipping empty slots, professions, traits, unit flags, reset build, roster removal); and the carried inventory, camp chest and tavern storage (change amounts and item levels, add any item, remove items). Traits, classes, skills and items show their in-game English names, and every field is limited to what the game and the save format accept. Saves are read, patched and re-signed entirely client-side; nothing is uploaded.
 
 Live: https://wartales-save-editor.pages.dev
 
@@ -24,7 +24,8 @@ web/
   js/catalog.js         game enums, pickers and display-name helpers
   js/gamedata.js        generated: in-game names, class trees, item types
   js/limits.js          value ranges shared by parsers and inputs
-  js/save/resources.js  resources + team inventory
+  js/save/resources.js  resources (Gold, Influence, …)
+  js/save/inventory.js  inventories (slot grids) and new-item encoding
   js/save/unit.js       party unit parsing (progression, upgrades, equipment, traits)
   js/save/unit-edit.js  unit mutations
   js/save/world.js      Wanted + path progress

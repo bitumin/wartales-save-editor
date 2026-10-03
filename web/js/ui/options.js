@@ -1,0 +1,37 @@
+// Picker option builders and display helpers shared by the editor views.
+
+import {
+  OTHER_CLASSES, RARITY_NAMES, STARTER_CLASSES, className, itemName, itemRarity, itemTypeName,
+} from '../catalog.js';
+
+const typeLabel = t => t.replace(/([a-z])([A-Z0-9])/g, '$1 $2');
+
+export const itemOption = id => ({
+  id,
+  text: itemName(id),
+  hint: [typeLabel(itemTypeName(id)), itemRarity(id) ? RARITY_NAMES[itemRarity(id)] : ''].filter(Boolean).join(' · '),
+  cls: `rarity-${itemRarity(id)}`,
+});
+
+export const itemGroups = groups => groups.map(([type, ids]) => [typeLabel(type), ids.map(itemOption)]);
+
+export function classGroups(current) {
+  const opt = id => ({ id, text: className(id), hint: className(id) === id ? '' : id });
+  const groups = [
+    ...STARTER_CLASSES.map(([g, ids]) => [g, ids.map(opt)]),
+    ['Other classes (enemy, faction, story)', OTHER_CLASSES.map(opt)],
+  ];
+  const known = groups.some(([, items]) => items.some(i => i.id === current));
+  return known || !current ? groups : [['Current', [{ id: current, text: current }]], ...groups];
+}
+
+export const SLOT_LABELS = {
+  weapon: 'Weapon', secondaryWeapon: 'Second weapon', left: 'Off-hand', armor: 'Armor', helmet: 'Helmet',
+  trinket0: 'Backpack', trinket1: 'Belt', trinket2: 'Extra 1', trinket3: 'Extra 2',
+};
+
+export const INVENTORY_LABELS = {
+  carried: ['Carried inventory', "The troop's inventory you carry around"],
+  chest: ['Camp chest', 'Storage in the Camp Chest'],
+  tavern: ['Tavern storage', 'Storage belonging to your tavern'],
+};

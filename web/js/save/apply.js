@@ -10,17 +10,20 @@
 //                  equipKinds?: {slot: kind}, equip?: [{slot, field, val}],
 //                  skillAdd?: [], skillRemove?: [], professions?: {name: level},
 //                  flags?, personality?, remove? }],
-//   inventory:  [{ id, name, qty }],
+//   inventory:  [{ inv, slot, name, qty?, level?, quality?, remove? }],   (slot = index in grid)
+//   inventoryAdd: [{ inv, kind, qty, level?, quality? }],
+// companions[].equipAdd = { [slot]: { kind, level, quality } }, companions[].unequip = [slot]
 // }
 
 import { pack, unpack } from '../codec.js';
-import { RESOURCE_LABEL, UNIT_RANK_NAMES } from '../catalog.js';
-import { findResource, findTeamInventory, patchInventoryItem, patchResource } from './resources.js';
+import { RESOURCE_LABEL, UNIT_RANK_NAMES, itemSubclassFor } from '../catalog.js';
+import { findResource, patchResource } from './resources.js';
+import { clearSlot, encodeSlotEntry, fillSlot, findInventory, patchSlotQty } from './inventory.js';
 import { enumerateCompanions, sumUpgrades } from './unit.js';
 import {
   addTrait, baseClassOf, clearCompanionEquipment, patchCompanionInt, patchCompanionRank,
   patchEquipmentInt, patchProfession, removeTrait, removeUnit, resetCompanionBuild,
-  rewriteClass, rewriteEquipmentKind, setLearntSkills, setUnitFlags, setUnitPersonality, setUpgradeTotal,
+  equipNewItem, maxObservedUid, rewriteClass, rewriteEquipmentKind, setLearntSkills, unequipItem, setUnitFlags, setUnitPersonality, setUpgradeTotal,
 } from './unit-edit.js';
 import { WANTED_FIELDS, findProgress, findWanted, patchPathField, patchWantedField } from './world.js';
 
@@ -29,7 +32,7 @@ const signed = v => `${v >= 0 ? '+' : ''}${v}`;
 
 export function countEdits(e) {
   return Object.keys(e.resources).length + Object.keys(e.wanted).length + e.paths.length
-       + e.companions.length + e.inventory.length;
+       + e.companions.length + e.inventory.length + (e.inventoryAdd?.length || 0);
 }
 
 export function applyEdits(srcBody, edits) {
@@ -163,6 +166,15 @@ export function applyEdits(srcBody, edits) {
       report(r, `${P}.${name}: ${r.old} → ${lv}`);
     }
 
+    // Unequip, then equip new items into empty slots (each splices).
+    for (const slot of cp.unequip || [])
+      if (!splice(c => unequipItem(body, c, slot), () => `${P}.${slot}: unequipped`)) { lost = true; break; }
+    if (lost) continue;
+    for (const [slot, it] of Object.entries(cp.equipAdd || {}))
+      if (!splice(c => equipNewItem(body, c, slot, it.kind, it),
+                  r => `${P}.${slot}: equipped new ${it.kind} (level ${it.level}, quality ${it.quality}, uid ${r.uid})`)) { lost = true; break; }
+    if (lost) continue;
+
     if (cp.flags != null && (cp.flags >>> 0) !== (comp.flags >>> 0)) {
       const old = comp.flags;
       if (!splice(c => setUnitFlags(body, c, cp.flags), () => `${P}.flags: ${hex(old)} → ${hex(cp.flags)}`)) continue;
@@ -193,21 +205,48 @@ export function applyEdits(srcBody, edits) {
     }
   }
 
-  // 6. Inventory (in place).
-  if (edits.inventory.length) {
-    const inv = findTeamInventory(body);
-    for (const ip of edits.inventory) {
-      const entry = inv.find(e => e.id === ip.id);
-      if (!entry) { err(`${ip.name}: not found in inventory`); continue; }
-      report(patchInventoryItem(body, entry, ip.qty), `${entry.name}: ${entry.qty} → ${ip.qty}`);
-    }
+  // 6. Inventories: in-place edits, then removals (later slots first), then
+  //    new items into empty slots. Slots are addressed by grid index, which
+  //    no edit changes.
+  const slotOf = (inv, ip) => {
+    const s = inv?.slots[ip.slot];
+    return s && !s.empty && s.item.item_kind === ip.name ? s : null;
+  };
+  for (const ip of edits.inventory) {
+    if (ip.remove) continue;
+    const s = slotOf(findInventory(body, ip.inv), ip);
+    if (!s) { err(`${ip.name}: not found in ${ip.inv} slot ${ip.slot + 1}`); continue; }
+    if (ip.qty != null) report(patchSlotQty(body, s, ip.qty), `${ip.name}: ×${s.qty} → ×${ip.qty}`);
+    for (const field of ['level', 'quality'])
+      if (ip[field] != null) report(patchEquipmentInt(body, { ...s.item, slot: ip.name }, field, ip[field]),
+                                    `${ip.name}.${field}: ${s.item[field]} → ${ip[field]}`);
+  }
+  for (const ip of edits.inventory.filter(x => x.remove).sort((a, b) => b.slot - a.slot)) {
+    const s = slotOf(findInventory(body, ip.inv), ip);
+    if (!s) { err(`${ip.name}: not found in ${ip.inv} slot ${ip.slot + 1}`); continue; }
+    try { body = clearSlot(body, s); ok(`${ip.name}: removed from ${ip.inv}`); }
+    catch (e) { err(e.message); }
+  }
+  const placements = [];
+  for (const add of edits.inventoryAdd || []) {
+    const inv = findInventory(body, add.inv);
+    const s = inv?.slots.find(x => x.empty);
+    if (!s) { err(`${add.kind}: no free slot in ${add.inv}`); continue; }
+    const subclass = itemSubclassFor(add.kind);
+    if (!subclass) { err(`${add.kind}: this item kind can't be created`); continue; }
+    const uid = maxObservedUid(body) + 1;
+    const gear = subclass !== 'Item';
+    const opts = gear ? { qty: 1, level: add.level ?? 1, quality: add.quality ?? 0 } : { qty: add.qty ?? 1 };
+    body = fillSlot(body, s, encodeSlotEntry(uid, add.kind, subclass, opts));
+    placements.push({ inv: add.inv, slot: s.index, kind: add.kind, ...opts });
+    ok(`${add.kind}: added to ${add.inv} slot ${s.index + 1} (${gear ? `level ${opts.level}, quality ${opts.quality}` : `×${opts.qty}`}, uid ${uid})`);
   }
 
-  return { body, log, errors: log.filter(l => !l.ok).map(l => l.msg) };
+  return { body, log, errors: log.filter(l => !l.ok).map(l => l.msg), placements };
 }
 
 // Pack, unpack and re-parse; check each requested value.
-export async function packAndVerify(state, body, edits) {
+export async function packAndVerify(state, body, edits, placements = []) {
   const packed = await pack(state.magic, state.header, body, state.encrypted, state.compressed);
   const re = (await unpack(packed)).body;
   const lines = [];
@@ -276,6 +315,12 @@ export async function packAndVerify(state, body, edits) {
         const s = rt.slots.find(x => x.slot === slot);
         check(s?.item_kind === kind, `${P}.${slot}: ${s?.item_kind ?? 'missing'}`, kind);
       }
+      for (const slot of cp.unequip || []) check(rt.slots.find(x => x.slot === slot)?.kind === 'null', `${P}.${slot}: empty`);
+      for (const [slot, it] of Object.entries(cp.equipAdd || {})) {
+        const s = rt.slots.find(x => x.slot === slot);
+        check(s?.item_kind === it.kind && s.level === it.level && s.quality === it.quality,
+              `${P}.${slot}: ${s?.item_kind ?? 'empty'} L${s?.level} Q${s?.quality}`, `${it.kind} L${it.level} Q${it.quality}`);
+      }
       for (const { slot, field, val } of cp.equip || []) {
         const s = rt.slots.find(x => x.slot === slot);
         check(s?.[field] === val, `${P}.${slot}.${field}: ${s?.[field]}`, val);
@@ -295,12 +340,24 @@ export async function packAndVerify(state, body, edits) {
     }
   }
 
-  if (edits.inventory.length) {
-    const inv = findTeamInventory(re);
-    for (const ip of edits.inventory) {
-      const e = inv.find(x => x.id === ip.id);
-      check(e?.qty === ip.qty, `${ip.name}: ${e?.qty ?? 'missing'}`, ip.qty);
+  for (const ip of edits.inventory) {
+    const s = findInventory(re, ip.inv)?.slots[ip.slot];
+    if (ip.remove) {
+      // The freed slot may have been reused by an added item.
+      const reused = placements.some(pl => pl.inv === ip.inv && pl.slot === ip.slot);
+      check(s && (s.empty || reused), `${ip.name}: removed from ${ip.inv}`);
+      continue;
     }
+    const it = s && !s.empty ? s : null;
+    if (ip.qty != null) check(it?.qty === ip.qty, `${ip.name}: ×${it?.qty ?? 'missing'}`, ip.qty);
+    for (const field of ['level', 'quality'])
+      if (ip[field] != null) check(it?.item[field] === ip[field], `${ip.name}.${field}: ${it?.item[field]}`, ip[field]);
+  }
+  for (const pl of placements) {
+    const s = findInventory(re, pl.inv)?.slots[pl.slot];
+    const okP = s && !s.empty && s.item.item_kind === pl.kind && s.qty === pl.qty
+      && (pl.level == null || (s.item.level === pl.level && s.item.quality === pl.quality));
+    check(okP, `${pl.kind}: in ${pl.inv} slot ${pl.slot + 1}`);
   }
 
   return { allOk: lines.every(l => l.ok), lines, packed };

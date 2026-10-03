@@ -3,7 +3,7 @@
 // from the game's data files by tools/extract-gamedata.mjs.
 
 import {
-  ALL_CLASSES, ALL_TRAITS, CLASS_NAMES, CLASS_TREES, ITEM_NAMES, ITEM_TYPES, ITEM_TYPE_PARENTS,
+  ALL_CLASSES, ALL_TRAITS, CLASS_NAMES, CLASS_TREES, ITEM_NAMES, ITEM_RARITY, ITEM_TYPES, ITEM_TYPE_PARENTS,
   SKILLS, TRAIT_NAMES,
 } from './gamedata.js';
 
@@ -180,3 +180,75 @@ export const RECRUITABLE_CLASSES = new Set(BASE_CLASS.keys());
 export const OTHER_CLASSES = ALL_CLASSES.filter(id => !RECRUITABLE_CLASSES.has(id)).sort(byName(className));
 export const classTree = id => CLASS_TREES[id] || [];
 export const ALL_TREE_SKILLS = Object.keys(SKILLS).sort(byName(skillName));
+
+// ---------------------------------------------------------------------------
+// Creating items. The serialized subclass follows the item type (observed
+// across real saves): weapons → Weapon, body armour / shields / animal armour
+// → Armor, helmets → Helmet, and the types below → plain Item. Tools,
+// torches and other kinds whose layout carries extra state can't be created.
+const PLAIN_ITEM_TYPES = new Set(['Alcohol', 'AnimalAccessory', 'Antiquity', 'BackPackAccessory',
+  'BeltAccessory', 'Codex', 'Component', 'Consumable', 'CookedFish', 'CookedMeal', 'CookedMeat',
+  'Dessert', 'DriedMeat', 'Event', 'Fish', 'Flowers', 'Food', 'FreshwaterFish', 'Fruits', 'LeftHand',
+  'Luxuries', 'Map', 'Meat', 'Miscellaneous', 'Oil', 'Plants', 'Recipe', 'Remedy', 'SmallAntiquity',
+  'Specialty', 'TavernGround', 'TavernWall', 'TrackMap', 'TradeGoods', 'Trinket', 'Vegetables']);
+
+export function itemSubclassFor(kind) {
+  const type = ITEM_TYPES[kind];
+  if (!type) return null;
+  const chain = typeChain(type);
+  if (chain.includes('Weapon')) return 'Weapon';
+  if (chain.includes('Helmet')) return 'Helmet';
+  if (chain.includes('Armor') || type === 'Shield') return 'Armor';
+  return PLAIN_ITEM_TYPES.has(type) ? 'Item' : null;
+}
+export const isGear = kind => ['Weapon', 'Armor', 'Helmet'].includes(itemSubclassFor(kind));
+export const itemRarity = kind => ITEM_RARITY[kind] || 0;
+export const RARITY_NAMES = ['Common', 'Uncommon', 'Rare', 'Legendary'];
+export const itemTypeName = kind => ITEM_TYPES[kind] || '';
+
+// Quality stars 1–3 exist in the game; Legendary items are never improved.
+export const itemQualityMax = kind => itemRarity(kind) === 3 ? 0 : 3;
+
+// Item types each equipment slot accepts, for equipping into an empty slot.
+// trinket2/3 never appear filled in real saves, so they're left alone.
+const SLOT_TYPES = {
+  weapon: t => typeChain(t).includes('Weapon'),
+  secondaryWeapon: t => typeChain(t).includes('Weapon'),
+  left: t => t === 'Shield' || t === 'LeftHand',
+  armor: t => itemFamily(t) === 'Armor',
+  helmet: t => itemFamily(t) === 'Helmet',
+  trinket0: t => t === 'BackPackAccessory' || t === 'AnimalAccessory',
+  trinket1: t => t === 'BeltAccessory',
+};
+export const slotAcceptsNewItems = slot => slot in SLOT_TYPES;
+
+function groupedItems(filter) {
+  const groups = new Map();
+  for (const [id, t] of Object.entries(ITEM_TYPES)) {
+    if (NPC_ONLY.test(id) || !filter(id, t) || !itemSubclassFor(id)) continue;
+    if (!groups.has(t)) groups.set(t, []);
+    groups.get(t).push(id);
+  }
+  return [...groups].sort(([a], [b]) => a.localeCompare(b)).map(([t, ids]) => [t, ids.sort(byName(itemName))]);
+}
+const slotCache = new Map();
+export function itemsForSlot(slot) {
+  if (!SLOT_TYPES[slot]) return null;
+  if (!slotCache.has(slot)) slotCache.set(slot, groupedItems((id, t) => SLOT_TYPES[slot](t)));
+  return slotCache.get(slot);
+}
+let addableCache = null;
+export const addableItems = () => (addableCache ??= groupedItems(() => true));
+
+// Inventory filter categories.
+export const ITEM_CATEGORIES = ['Gear', 'Accessories', 'Materials', 'Food & drink', 'Other'];
+export function itemCategory(kind) {
+  const type = ITEM_TYPES[kind];
+  if (!type) return 'Other';
+  const chain = typeChain(type);
+  if (['Weapon', 'Armor', 'Helmet', 'LeftHand'].some(t => chain.includes(t))) return 'Gear';
+  if (chain.includes('Accessory') || type === 'Trinket') return 'Accessories';
+  if (chain.includes('Food')) return 'Food & drink';
+  if (['Component', 'Miscellaneous', 'Antiquity'].some(t => chain.includes(t))) return 'Materials';
+  return 'Other';
+}

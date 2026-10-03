@@ -11,12 +11,6 @@ Feature requests that weren't implemented yet because they can't be verified wit
 - `hlboot.dat` references `TavernSilver`, `TavernWithdrawMoney`, `TavernSalesMoney`, `Tavern_InitialMoney` and `TavernGoldRate`. No item called `TavernSilver` exists in `data.cdb`, so it's probably a field on the tavern object, not an item.
 - `save028.dat` has the tavern DLC. Next step: locate the tavern object's CLID and parse its fields to find the money value.
 
-## Add any item to the inventory by ID
-- Inventory entries look like `[enc 5B][qty 1|5B][uid 5B] 0c 5c 01 <kind> 00 02`, grouped into runs, and player inventories start with a `06 01 [N] 02` header. Adding an item means inserting a new st.Item with a fresh uid and updating the array count. Gear items (Weapon/Armor/Helmet subclasses) also need their full body (quality, level, damages, slots, colors…).
-- Not done: what the `06 01 [N] 02` header means (is N the count?) and what the trailing `00 02` is aren't confirmed, and a wrong count corrupts every object after it.
-- Next step: diff two saves taken before and after picking up one new item type in-game.
-- Item IDs and names are already in `web/js/gamedata.js` (`ITEM_NAMES`, `ITEM_TYPES`) for a picker.
-
 ## Respawn merchant stock
 - Merchant stock and restock timers haven't been located in the save. Next step: diff saves taken before and after a merchant restock, looking for float timers near merchant/place ids.
 
@@ -31,5 +25,9 @@ Feature requests that weren't implemented yet because they can't be verified wit
 - Next step, with in-game testing: on a prisoner, (1) clear `FixedClass`, (2) set `overrideUnitClass` from `null` to `''` like recruits, and see which one makes the new tree appear. Both are cheap to expose once confirmed.
 
 ## Smaller follow-ups
+- Extra equipment slots `trinket2` / `trinket3` are never filled in the sample saves, so which items they accept is unknown and the editor doesn't offer equipping them.
+- Removing an item (inventory or equipment) is refused when its uid also appears elsewhere in the save. That's conservative: most equipped items show up elsewhere too (likely history or statistics), so unequipping is usually unavailable. Knowing what those references are would let more removals through.
+- Tools (`Tool` subclass, e.g. camp tools) and torches (`Consumable` subclass) can't be created yet; their layouts carry extra state.
+- Merchant inventories use the same slot-grid format as the player's; they're ignored on purpose. Editing merchant stock would need a way to tell merchants apart (see the merchant entry above).
 - Unit fields are patched in place, so a field holding 0–127 can't go above 127 (and vice versa). Fields inside a unit could be re-encoded instead, like flags and class already are, which would lift that limit for XP, level, etc. That needs an in-game check before it's switched on.
 - Some skills (e.g. `MoraleSkill`) have no English name in the game files and show their raw id.
