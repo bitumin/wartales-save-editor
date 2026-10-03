@@ -1,0 +1,5 @@
+# Cloudflare Pages response headers. The editor is plain ES modules that
+# import each other, so a browser must never mix cached old modules with new
+# ones: always revalidate (cheap 304s when nothing changed).
+/*
+  Cache-Control: no-cache
