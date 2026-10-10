@@ -4,7 +4,7 @@
 import { el, option } from '../dom.js';
 import {
   ALL_TREE_SKILLS, BASE_STATS, FACTION_PASSIVE_GROUPS, KNOWN_FLAGS_MASK, PERSONALITY_VALUES, RECRUITABLE_CLASSES, TITLES, titleText,
-  TRAIT_OPTIONS, UNIT_FLAG_BITS, UNIT_FLAG_NAMES, UNIT_RANK_NAMES, className, classTree,
+  TRAIT_OPTIONS, UNIT_FLAG_BITS, UNIT_FLAG_NAMES, UNIT_RANK_NAMES, classBaseStat, className, classTree,
   isPassiveSkill, itemName, itemOptionsFor, itemSubclassFor, itemQualityMax, itemsForSlot, personalityName,
   skillName, traitName,
 } from '../catalog.js';
@@ -52,6 +52,7 @@ export class UnitCard extends HTMLElement {
       el('div', { class: 'unit-col' }, this.renderEquipment(), this.renderProfessions(), this.renderTraits()),
       el('div', { class: 'unit-foot' }, this.renderFlags(), this.renderActions())));
     this.append(details);
+    this.watchStatTotals();
   }
 
   section(title, ...body) {
@@ -96,12 +97,47 @@ export class UnitCard extends HTMLElement {
       return el('p', { class: 'warn', text: 'Stat bonuses and skills could not be located; editing them and reset are disabled.' });
     const statNames = new Set(BASE_STATS.map(([, a]) => a));
     const extra = c.upgrades.filter(e => !statNames.has(e.a));
-    return this.section('Stat bonuses',
+    return this.section('Stats',
       el('div', { class: 'grid g6' }, BASE_STATS.map(([, attr]) =>
-        field(STAT_SHORT[attr], intInput(sumUpgrades(c, attr), anyWidthRange(LIMITS.upgradeValue),
-          { data: { role: 'stat', attr }, title: `${attr} bonus from level-ups` })))),
+        el('label', { class: 'field stat' },
+          el('span', { class: 'field-label' }, STAT_SHORT[attr], el('span', { class: 'stat-total', data: { total: attr } })),
+          intInput(sumUpgrades(c, attr), anyWidthRange(LIMITS.upgradeValue),
+            { data: { role: 'stat', attr }, title: `${attr} bonus from level-ups (editable)` }),
+          el('span', { class: 'hint stat-base', data: { base: attr } })))),
+      el('p', { class: 'muted small', text: 'Total = class base at the unit\'s level + bonus (the editable part). Traits, skills and equipment add more in-game.' }),
       extra.length ? el('p', { class: 'muted small',
         text: 'Other bonuses (kept): ' + extra.map(e => `${e.a ?? '·'} ${e.v >= 0 ? '+' : ''}${e.v}${e.base ? '' : '*'}`).join(', ') }) : null);
+  }
+
+  // Keep each stat's class base and total in step with the pending class,
+  // level, bonus and reset choices. Undo dispatches non-bubbling events, so
+  // the controls are listened to directly.
+  watchStatTotals() {
+    const stats = [...this.querySelectorAll('[data-role="stat"]')];
+    if (!stats.length) return;
+    const cls = this.querySelector('[data-role="class"]');
+    const level = this.querySelector('[data-role="int"][data-field="level"]');
+    const reset = this.querySelector('[data-role="reset"]');
+    const update = () => {
+      const kind = cls?.value || this.comp.kind;
+      const lvl = Number(level?.value) || this.comp.level;
+      for (const inp of stats) {
+        const attr = inp.dataset.attr;
+        const base = classBaseStat(kind, attr, lvl);
+        // Reset build clears bonuses first; only values changed here survive it.
+        const bonus = reset?.checked && changedValue(inp) === undefined ? 0 : Number(inp.value) || 0;
+        const total = base == null ? null : base + bonus;
+        const pct = attr === 'CritHitPercent' ? '%' : '';
+        const baseEl = this.querySelector(`[data-base="${attr}"]`);
+        const totalEl = this.querySelector(`[data-total="${attr}"]`);
+        baseEl.textContent = base == null ? 'base unknown' : `base ${base}${pct}`;
+        totalEl.textContent = total == null ? '' : `${total}${pct}`;
+        totalEl.title = base == null ? '' : `${attr} ${total}${pct} = ${base} from ${className(kind)} at level ${lvl} + ${bonus} bonus. Traits, skills and equipment are not included.`;
+      }
+    };
+    for (const ctrl of [cls, level, reset, ...stats].filter(Boolean))
+      for (const ev of ['input', 'change']) ctrl.addEventListener(ev, update);
+    update();
   }
 
   renderSkills() {

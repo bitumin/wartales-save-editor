@@ -10,8 +10,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { unpack } from '../web/js/codec.js';
 import {
-  ALL_TREE_SKILLS, FACTION_PASSIVE_GROUPS, PERSONALITY_VALUES, TRAIT_OPTIONS, UNIT_FLAG_BITS, addableItems, itemOptionsFor, itemsForSlot,
+  ALL_TREE_SKILLS, BASE_STATS, classBaseStat, FACTION_PASSIVE_GROUPS, PERSONALITY_VALUES, TRAIT_OPTIONS, UNIT_FLAG_BITS, addableItems, itemOptionsFor, itemsForSlot,
 } from '../web/js/catalog.js';
+import { CLASS_STATS, UP_VALUE_LEVEL_REF } from '../web/js/gamedata.js';
 import { buildModel } from '../web/js/save/model.js';
 import { findInventories, findResources, slotRemovalBlocker } from '../web/js/save/inventory.js';
 import { partyUnits, rosterRemovalBlocker, sumUpgrades } from '../web/js/save/unit.js';
@@ -34,6 +35,19 @@ const summarize = c => JSON.stringify([c.name, c.kind, c.level, c.ap, c.xp, c.ra
 const TITLES = ['BoarsKilled', 'CraftsDone', 'EnemiesEngaged'];
 
 let failed = 0;
+
+// Class base stats: every class starts at its listed value and reaches its
+// upValue at UP_VALUE_LEVEL_REF.
+{
+  const bad = [];
+  for (const [kind, stats] of Object.entries(CLASS_STATS))
+    for (const [attr, [value, up, ap = 0]] of Object.entries(stats))
+      for (const [lvl, want] of [[1, value + ap], [UP_VALUE_LEVEL_REF, (value > 0 ? (up ?? value) : value) + ap]])
+        if (classBaseStat(kind, attr, lvl) !== want) bad.push(`${kind}.${attr}@${lvl}: ${classBaseStat(kind, attr, lvl)} ≠ ${want}`);
+  if (BASE_STATS.some(([, a]) => classBaseStat('Civil', a, 7) == null)) bad.push('Civil base stats missing');
+  if (bad.length) { failed++; console.log(`✗ class base stats: ${bad.slice(0, 5).join('; ')}`); }
+  else console.log(`✓ class base stats: ${Object.keys(CLASS_STATS).length} classes`);
+}
 for (const f of files) {
   const t0 = performance.now();
   let state, m;

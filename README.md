@@ -1,6 +1,6 @@
 # Wartales Save Editor
 
-A browser-based editor for Wartales `.dat` saves. It covers resources (Gold, Influence, Valour, Reputation and other currencies), Wanted status and path progress; party members on the roster, in the camp and working in the tavern (any class, rank, personality, title such as "the Pigs Bane", level/XP/aptitude, stat bonuses, learnt skills, equipment including equipping empty slots, professions, traits, unit flags, reset build); and the carried inventory, camp chest and tavern storage (change amounts and item levels, add any item, remove items). Traits, classes, skills, items and titles show their in-game English names, and every field is limited to what the game accepts. Saves are read, patched and re-signed entirely client-side; nothing is uploaded.
+A browser-based editor for Wartales `.dat` saves. It covers resources (Gold, Influence, Valour, Reputation and other currencies), Wanted status and path progress; party members on the roster, in the camp and working in the tavern (any class, rank, personality, title such as "the Pigs Bane", level/XP/aptitude, stats (the class base at the unit's level plus the editable level-up bonus), learnt skills, equipment including equipping empty slots, professions, traits, unit flags, reset build); and the carried inventory, camp chest and tavern storage (change amounts and item levels, add any item, remove items). Traits, classes, skills, items and titles show their in-game English names, and every field is limited to what the game accepts. Saves are read, patched and re-signed entirely client-side; nothing is uploaded.
 
 Live: https://wartales-save-editor.pages.dev
 
@@ -22,7 +22,7 @@ web/
   js/main.js            feature check + entry
   js/codec.js           container, cipher, signature, varint/string primitives
   js/catalog.js         game enums, pickers and display-name helpers
-  js/gamedata.js        generated: in-game names, class trees, item types
+  js/gamedata.js        generated: in-game names, class trees and stats, item types
   js/limits.js          value ranges shared by parsers and inputs
   js/save/hxbit.js      reads the embedded hxbit schemas and walks the whole save
   js/save/model.js      objects, field offsets and references from that walk

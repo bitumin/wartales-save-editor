@@ -3,8 +3,8 @@
 // from the game's data files by tools/extract-gamedata.mjs.
 
 import {
-  ALL_CLASSES, ALL_TRAITS, CLASS_NAMES, CLASS_WEAPONS, CLASS_TREES, ITEM_NAMES, ITEM_RARITY, ITEM_TYPES, ITEM_TYPE_PARENTS,
-  SKILLS, TRAIT_NAMES,
+  ALL_CLASSES, ALL_TRAITS, ATTRIBUTE_DEFAULTS, CLASS_NAMES, CLASS_STATS, CLASS_WEAPONS, CLASS_TREES, ITEM_NAMES, ITEM_RARITY, ITEM_TYPES, ITEM_TYPE_PARENTS,
+  SKILLS, TRAIT_NAMES, UP_VALUE_LEVEL_REF,
 } from './gamedata.js';
 
 // [internal item kind, label]. ActionPoint is shown in-game as Valour. The
@@ -188,6 +188,19 @@ export const RECRUITABLE_CLASSES = new Set(BASE_CLASS.keys());
 export const OTHER_CLASSES = ALL_CLASSES.filter(id => !RECRUITABLE_CLASSES.has(id)).sort(byName(className));
 export const classTree = id => CLASS_TREES[id] || [];
 export const ALL_TREE_SKILLS = Object.keys(SKILLS).sort(byName(skillName));
+
+// A player unit's stat from its class alone, before level-up bonuses
+// (st.Unit.upgrades), traits, skills and equipment — st.Unit.getBaseStat: the
+// class value at level 1 grows geometrically to its upValue at
+// UP_VALUE_LEVEL_REF, plus the class's apBonus. null for an unknown class.
+export function classBaseStat(kind, attr, level) {
+  const stats = CLASS_STATS[kind];
+  if (!stats) return null;
+  const [value = ATTRIBUTE_DEFAULTS[attr] ?? 0, up, apBonus = 0] = stats[attr] || [];
+  let v = value;
+  if (level > 1 && v > 0) v = Math.round(v * ((up ?? value) / v) ** ((level - 1) / (UP_VALUE_LEVEL_REF - 1)));
+  return v + apBonus;
+}
 
 // ---------------------------------------------------------------------------
 // Creating items. The serialized subclass follows the item type (observed

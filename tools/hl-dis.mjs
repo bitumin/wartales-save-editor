@@ -8,6 +8,8 @@ const findex = /^\d+$/.test(target) ? +target : [...names].find(([, n]) => n ===
 const f = h.byFindex.get(findex);
 if (!f?.ops) { console.error('function not found:', target); process.exit(1); }
 const reg = r => `r${r}:${typeName(h, f.regs[r])}`;
+// String literals stored as global constants: global index → text.
+const constStr = new Map(h.constants.filter(c => typeName(h, h.globals[c.global]) === 'String').map(c => [c.global, h.strings[c.fields[0]]]));
 const fnName = fi => names.get(fi) || (h.byFindex.get(fi)?.native ? `native ${h.byFindex.get(fi).native.name}` : `f${fi}`);
 const fieldName = (r, i) => { const t = h.types[f.regs[r]]; const fl = t && (t.kind === K.OBJ || t.kind === K.STRUCT) ? allFields(h, t)[i] : t?.fields?.[i]; return fl ? fl.name : `#${i}`; };
 console.log(`${names.get(findex)} (f${findex}) regs=${f.regs.length} ops=${f.ops.length}`);
@@ -19,7 +21,7 @@ f.ops.slice(0, +max).forEach((o, i) => {
     case 'Field': s += ` r${o.p1} = r${o.p2}.${fieldName(o.p2, o.p3)}`; break;
     case 'SetField': s += ` r${o.p1}.${fieldName(o.p1, o.p2)} = r${o.p3}`; break;
     case 'GetThis': s += ` r${o.p1} = this.${fieldName(0, o.p2)}`; break;
-    case 'GetGlobal': s += ` r${o.p1} = global(${typeName(h, h.globals[o.p2])})`; break;
+    case 'GetGlobal': s += constStr.has(o.p2) ? ` r${o.p1} = "${constStr.get(o.p2)}"` : ` r${o.p1} = global(${typeName(h, h.globals[o.p2])})`; break;
     case 'Call0': s += ` r${o.p1} = ${fnName(o.p2)}()`; break;
     case 'Call1': s += ` r${o.p1} = ${fnName(o.p2)}(r${o.p3})`; break;
     case 'Call2': case 'Call3': case 'Call4': s += ` r${o.p1} = ${fnName(o.p2)}(r${o.p3}, ${o.extra.map(e => 'r' + e).join(', ')})`; break;

@@ -165,6 +165,9 @@ input[type=checkbox].changed { outline: 2px solid var(--warn); outline-offset: 1
 .field-label { color: var(--text-dim); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .field:has(> input[type=checkbox]) .field-label { overflow: visible; }
 .field:has(> input[type=checkbox]) { flex-direction: row-reverse; justify-content: flex-end; align-items: center; gap: 7px; align-self: end; height: 28px; }
+.field.stat .field-label { display: flex; justify-content: space-between; gap: 4px; }
+.stat-total { color: var(--accent-bright); font: 600 12.5px var(--mono); }
+.stat-base { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .clamp-tip {
   position: absolute; z-index: 20; top: 100%; left: 0; margin-top: 3px; white-space: nowrap;
   background: var(--warn); color: #000; font: 11px var(--mono); padding: 3px 7px; border-radius: 3px;
