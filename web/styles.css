@@ -219,6 +219,7 @@ tbody td, tfoot td { padding: 2px 6px; vertical-align: middle; }
 tbody tr { border-bottom: 1px solid rgba(69,55,42,.55); }
 tr.removing td, tr.removing th { opacity: .45; text-decoration: line-through; }
 tr.adding { background: rgba(147,185,106,.06); }
+tr.emptying .gone { opacity: .45; text-decoration: line-through; margin-right: .5em; }
 .item-name { font-size: 13px; }
 .item-type { display: block; color: var(--text-faint); font-size: 11px; }
 

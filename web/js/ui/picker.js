@@ -26,6 +26,17 @@ export class ItemPicker extends HTMLElement {
     return this;
   }
 
+  // Swap the option list; the current value keeps its label even if it's no
+  // longer listed.
+  setGroups(groups) {
+    const cur = this.byId.get(this._value);
+    this.groups = groups;
+    this.byId = new Map(groups.flatMap(([, items]) => items.map(i => [i.id, i])));
+    if (cur && !this.byId.has(cur.id)) this.byId.set(cur.id, cur);
+    if (this.panel) this.renderList();
+    this.renderButton();
+  }
+
   get value() { return this._value; }
   set value(v) { this._value = v; this.renderButton(); }
 

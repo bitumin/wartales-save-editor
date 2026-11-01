@@ -53,6 +53,7 @@ export class UnitCard extends HTMLElement {
       el('div', { class: 'unit-foot' }, this.renderFlags(), this.renderActions())));
     this.append(details);
     this.watchStatTotals();
+    this.querySelector('[data-role="class"]')?.addEventListener('change', () => this.refreshSlotPickers());
   }
 
   section(title, ...body) {
@@ -194,27 +195,82 @@ export class UnitCard extends HTMLElement {
       { ...attrs, title: 'Quality: 0 = base, 1–3 = improvement stars' });
   }
 
+  // The unit as the equipment pickers should see it: with the class picked
+  // in this card, so weapon lists follow a pending class change.
+  slotUnit() {
+    const cls = this.querySelector('[data-role="class"]');
+    return cls?.value && cls.value !== this.comp.kind ? { ...this.comp, kind: cls.value } : this.comp;
+  }
+
+  // A picker whose options depend on the unit's class; refreshed on class change.
+  slotPicker(opts, options) {
+    const p = picker({ ...opts, groups: itemGroups(options() || []) });
+    p._slotOptions = options;
+    return p;
+  }
+
+  refreshSlotPickers() {
+    for (const p of this.querySelectorAll('item-picker')) if (p._slotOptions) p.setGroups(itemGroups(p._slotOptions() || []));
+  }
+
+  // Item, level and quality cells for an item about to be equipped.
+  newItemCells(kind) {
+    const dash = () => el('td', null, el('span', { class: 'muted', text: '—' }));
+    return [
+      el('td', null, el('span', { class: `item-name ${itemOption(kind).cls}`, text: itemName(kind), title: kind }), el('span', { class: 'tag new', text: 'new' })),
+      ...(itemSubclassFor(kind) === 'Item'                // accessories etc. have no level / quality
+        ? [dash(), dash()]
+        : [el('td', null, this.levelInput(1, { data: { role: 'equip-new', field: 'level' }, 'aria-label': 'level' })),
+           el('td', null, this.qualityInput(0, kind, { data: { role: 'equip-new', field: 'quality' }, 'aria-label': 'quality' }))]),
+    ];
+  }
+
   filledSlotRow(s) {
+    const weapon = s.slot === 'weapon';
     const groups = itemOptionsFor(s.item_kind, s.slot, this.comp);
-    const kindCell = groups
-      ? picker({ groups: itemGroups(groups), value: s.item_kind, label: `${SLOT_LABELS[s.slot]} item`, data: { role: 'equip-kind', slot: s.slot } })
-      : el('span', { class: `item-name ${itemOption(s.item_kind).cls}`, text: itemName(s.item_kind), title: `${s.item_kind} — can't be swapped` });
+    const kindOpts = { value: s.item_kind, label: `${SLOT_LABELS[s.slot]} item`, data: { role: 'equip-kind', slot: s.slot } };
+    const kindCell = !groups
+      ? el('span', { class: `item-name ${itemOption(s.item_kind).cls}`, text: itemName(s.item_kind), title: `${s.item_kind} — can't be swapped` })
+      : weapon ? this.slotPicker(kindOpts, () => itemOptionsFor(s.item_kind, s.slot, this.slotUnit()))
+      : picker({ ...kindOpts, groups: itemGroups(groups) });
     const num = f => s[`${f}_off`] == null ? el('span', { class: 'muted', text: '—' })
       : f === 'level' ? this.levelInput(s.level, { data: { role: 'equip', slot: s.slot, field: 'level' }, 'aria-label': `${s.slot} level` })
       : this.qualityInput(s.quality, s.item_kind, { data: { role: 'equip', slot: s.slot, field: 'quality' }, 'aria-label': `${s.slot} quality` });
     const referenced = !!slotBlocked(this.comp, s);
+    const box = checkbox(false, { data: { role: 'unequip', slot: s.slot }, disabled: referenced });
     const unequip = el('label', { class: 'x-toggle', title: referenced
-        ? "This item is referenced elsewhere in the save, so it can't be removed safely" : 'Remove this item from the slot' },
-      checkbox(false, { data: { role: 'unequip', slot: s.slot }, disabled: referenced }), '×');
-    const row = el('tr', null, el('th', { text: SLOT_LABELS[s.slot], title: s.slot }), el('td', null, kindCell),
-      el('td', null, num('level')), el('td', null, num('quality')), el('td', null, unequip));
-    unequip.querySelector('input').addEventListener('change', e => row.classList.toggle('removing', e.target.checked));
+        ? "This item is referenced elsewhere in the save, so it can't be removed safely" : 'Remove this item from the slot (you can then pick a replacement)' }, box, '×');
+    const current = [el('td', null, kindCell), el('td', null, num('level')), el('td', null, num('quality'))];
+    const row = el('tr', null, el('th', { text: SLOT_LABELS[s.slot], title: s.slot }), ...current, el('td', null, unequip));
+    row.dataset.slot = s.slot;
+    // Unequipping turns the row into an empty slot with a picker for a
+    // replacement; unticking × puts the current item back.
+    const show = (cells, cls) => {
+      row.replaceChildren(row.firstChild, ...cells, unequip.parentElement);
+      row.classList.remove('emptying', 'adding');
+      if (cls) row.classList.add(cls);
+    };
+    const emptied = () => {
+      delete row.dataset.addKind;
+      const options = () => itemsForSlot(s.slot, this.slotUnit());
+      const add = options() && this.slotPicker({ action: true, placeholder: '+ Replace with…', label: `Replace ${SLOT_LABELS[s.slot]}` }, options);
+      add?.addEventListener('pick', e => {
+        row.dataset.addKind = e.detail.id;
+        show(this.newItemCells(e.detail.id), 'adding');
+        this.changed();
+      });
+      show([el('td', { colspan: 3 }, el('span', { class: `item-name gone ${itemOption(s.item_kind).cls}`, text: itemName(s.item_kind), title: s.item_kind }), add)], 'emptying');
+    };
+    box.addEventListener('change', () => {
+      if (box.checked) emptied();
+      else { delete row.dataset.addKind; show(current); this.refreshSlotPickers(); }   // the class may have changed meanwhile
+    });
     return row;
   }
 
   emptySlotRow(s) {
     const row = el('tr', { class: 'empty' }, el('th', { text: SLOT_LABELS[s.slot], title: s.slot }));
-    const options = s.kind === 'null' ? itemsForSlot(s.slot, this.comp) : null;
+    const options = () => s.kind === 'null' ? itemsForSlot(s.slot, this.slotUnit()) : null;
     const reset = () => {
       delete row.dataset.pending; delete row.dataset.addKind;
       row.classList.add('empty'); row.classList.remove('adding');
@@ -222,23 +278,17 @@ export class UnitCard extends HTMLElement {
       this.changed();
     };
     const cells = () => {
-      if (!options) return [el('td', { colspan: 4, class: 'muted',
+      if (!options()) return [el('td', { colspan: 4, class: 'muted',
         text: s.slot === 'secondaryWeapon' ? '(empty — needs a “Second Weapon” skill)' : '(empty)',
         title: s.slot === 'secondaryWeapon' ? 'The second weapon slot is unlocked by a class skill such as Second Weapon (sword); it then takes that weapon type.' : null })];
-      const add = picker({ action: true, groups: itemGroups(options), placeholder: '+ Equip…', label: `Equip ${SLOT_LABELS[s.slot]}` });
+      const add = this.slotPicker({ action: true, placeholder: '+ Equip…', label: `Equip ${SLOT_LABELS[s.slot]}` }, options);
       add.addEventListener('pick', e => {
         const kind = e.detail.id;
         row.dataset.pending = '1'; row.dataset.addKind = kind;
         row.classList.remove('empty'); row.classList.add('adding');
         row._undo = reset;
         const cancel = el('button', { type: 'button', class: 'chip-x', text: '×', title: 'Cancel', onclick: reset });
-        row.replaceChildren(row.firstChild,
-          el('td', null, el('span', { class: `item-name ${itemOption(kind).cls}`, text: itemName(kind), title: kind }), el('span', { class: 'tag new', text: 'new' })),
-          ...(itemSubclassFor(kind) === 'Item'                // accessories etc. have no level / quality
-            ? [el('td', null, el('span', { class: 'muted', text: '—' })), el('td', null, el('span', { class: 'muted', text: '—' }))]
-            : [el('td', null, this.levelInput(1, { data: { role: 'equip-new', field: 'level' }, 'aria-label': 'level' })),
-               el('td', null, this.qualityInput(0, kind, { data: { role: 'equip-new', field: 'quality' }, 'aria-label': 'quality' }))]),
-          el('td', null, cancel));
+        row.replaceChildren(row.firstChild, ...this.newItemCells(kind), el('td', null, cancel));
         this.changed();
       });
       return [el('td', { colspan: 4 }, add)];

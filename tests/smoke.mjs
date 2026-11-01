@@ -16,6 +16,7 @@ import { CLASS_STATS, UP_VALUE_LEVEL_REF } from '../web/js/gamedata.js';
 import { buildModel } from '../web/js/save/model.js';
 import { findInventories, findResources, slotRemovalBlocker } from '../web/js/save/inventory.js';
 import { partyUnits, rosterRemovalBlocker, sumUpgrades } from '../web/js/save/unit.js';
+import { slotBlocked } from '../web/js/save/unit-edit.js';
 import { findGameOptions, findProgress, findWanted } from '../web/js/save/world.js';
 import { applyEdits, packAndVerify } from '../web/js/save/apply.js';
 
@@ -113,6 +114,15 @@ for (const f of files) {
     return cp;
   };
   comps.slice(0, 2).forEach((c, i) => edits.companions.push(pickEdits(c, i)));
+  // Change a unit's class and swap its weapon for one the new class wields.
+  const swapper = comps.find(c => !edited.has(c.key) && c.slots.some(s => s.slot === 'weapon' && s.kind === 'new' && !slotBlocked(c, s)));
+  if (swapper) {
+    const cls = ['Bowman', 'Swordman'].find(k => k !== swapper.kind);
+    const kind = itemsForSlot('weapon', { ...swapper, kind: cls })[0][1][0];
+    edits.companions.push({ key: swapper.key, name: swapper.name, label: swapper.name, class: cls,
+                            unequip: ['weapon'], equipAdd: { weapon: { kind, level: 2, quality: 1 } } });
+    edited.add(swapper.key);
+  }
   const removable = comps.find(c => !edited.has(c.key) && !rosterRemovalBlocker(c));
   if (removable) { edits.companions.push({ key: removable.key, name: removable.name, remove: true }); edited.add(removable.key); }
 

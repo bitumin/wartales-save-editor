@@ -163,7 +163,11 @@ export function applyEdits(srcBody, edits, srcHeader = null) {
     for (const [name, lv] of Object.entries(cp.professions || {})) {
       step(() => patchProfession(body, U(), name, lv), r => `${P}.${name}: ${r.old} → ${lv}`);
     }
-    for (const slot of cp.unequip || []) step(() => unequipItem(body, U(), slot), `${P}.${slot}: unequipped`);
+    for (const slot of cp.unequip || []) {
+      // A reset with a new class has already emptied every slot it could.
+      if (cp.resetBuild && cp.class != null && U().slots.find(x => x.slot === slot)?.kind === 'null') continue;
+      step(() => unequipItem(body, U(), slot), `${P}.${slot}: unequipped`);
+    }
     for (const [slot, it] of Object.entries(cp.equipAdd || {}))
       step(() => equipNewItem(body, U(), slot, it.kind, it), r => `${P}.${slot}: equipped new ${it.kind}${itemSubclassFor(it.kind) === 'Item' ? '' : ` (level ${it.level}, quality ${it.quality})`} (uid ${r.uid})`);
     if (cp.flags != null && (cp.flags >>> 0) !== (U().flags >>> 0)) {
@@ -298,7 +302,7 @@ export async function packAndVerify(state, body, edits, placements = [], header 
     const slot = name => rt.slots.find(x => x.slot === name);
     for (const [s, kind] of Object.entries(cp.equipKinds || {})) check(slot(s)?.item_kind === kind, `${P}.${s}: ${slot(s)?.item_kind ?? 'empty'}`, kind);
     for (const { slot: s, field, val } of cp.equip || []) check(slot(s)?.[field] === val, `${P}.${s}.${field}: ${slot(s)?.[field]}`, val);
-    for (const s of cp.unequip || []) check(slot(s)?.kind === 'null', `${P}.${s}: empty`);
+    for (const s of cp.unequip || []) if (!cp.equipAdd?.[s]) check(slot(s)?.kind === 'null', `${P}.${s}: empty`);
     for (const [s, it] of Object.entries(cp.equipAdd || {})) {
       const x = slot(s);
       const gear = x?.level_off != null;                  // plain items have no level / quality
