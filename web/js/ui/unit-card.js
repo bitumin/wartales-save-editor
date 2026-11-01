@@ -5,7 +5,7 @@ import { el, option } from '../dom.js';
 import {
   ALL_TREE_SKILLS, BASE_STATS, FACTION_PASSIVE_GROUPS, KNOWN_FLAGS_MASK, PERSONALITY_VALUES, RECRUITABLE_CLASSES, TITLES, titleText,
   TRAIT_OPTIONS, UNIT_FLAG_BITS, UNIT_FLAG_NAMES, UNIT_RANK_NAMES, classBaseStat, className, classTree,
-  isPassiveSkill, itemName, itemOptionsFor, itemSubclassFor, itemQualityMax, itemsForSlot, personalityName,
+  isPassiveSkill, itemFixedLevel, itemName, itemOptionsFor, itemSubclassFor, itemQualityMax, itemsForSlot, personalityName,
   skillName, traitName,
 } from '../catalog.js';
 import { anyWidthRange, capped, GAME, LIMITS } from '../limits.js';
@@ -184,15 +184,24 @@ export class UnitCard extends HTMLElement {
         el('tfoot', null, el('tr', null, el('th', { text: 'Set all' }), el('td'), el('td', null, bulk('level')), el('td', null, bulk('quality')), el('td')))));
   }
 
-  levelInput(cur, attrs) {
-    return intInput(cur, anyWidthRange(capped(cur, GAME.itemLevel, LIMITS.itemLevel)), attrs);
+  // `orig` is the value in the save; it differs from `cur` once another item
+  // has been picked for the slot.
+  levelInput(cur, attrs, orig = cur) {
+    return intInput(cur, anyWidthRange(capped(orig, GAME.itemLevel, LIMITS.itemLevel)),
+      { ...attrs, data: { ...attrs.data, orig: String(orig) } });
   }
 
-  qualityInput(cur, kind, attrs) {
+  // Quality stars for `kind`. The range is widened to the stored value only
+  // while the stored item is shown (`widen`), so picking a legendary locks
+  // quality at 0.
+  qualityInput(cur, kind, attrs, orig = cur, widen = true) {
     const max = itemQualityMax(kind);
-    if (max === 0 && !cur) return el('span', { class: 'muted', text: '—', title: "Legendary items can't be improved" });
-    return intInput(cur, anyWidthRange(capped(cur, [0, max], LIMITS.itemQuality)),
-      { ...attrs, title: 'Quality: 0 = base, 1–3 = improvement stars' });
+    if (max === 0 && !cur && !orig) return el('span', { class: 'muted', text: '—', title: "Legendary items can't be improved" });
+    const range = widen ? capped(cur, [0, max], LIMITS.itemQuality) : [0, max];
+    const inp = intInput(cur, anyWidthRange(range), { ...attrs, data: { ...attrs.data, orig: String(orig) },
+      title: range[1] === 0 ? "Legendary items can't be improved" : 'Quality: 0 = base, 1–3 = improvement stars' });
+    inp.disabled = range[1] === 0;
+    return inp;
   }
 
   // The unit as the equipment pickers should see it: with the class picked
@@ -221,7 +230,7 @@ export class UnitCard extends HTMLElement {
       el('td', null, el('span', { class: `item-name ${itemOption(kind).cls}`, text: itemName(kind), title: kind }), el('span', { class: 'tag new', text: 'new' })),
       ...(itemSubclassFor(kind) === 'Item'                // accessories etc. have no level / quality
         ? [dash(), dash()]
-        : [el('td', null, this.levelInput(1, { data: { role: 'equip-new', field: 'level' }, 'aria-label': 'level' })),
+        : [el('td', null, this.levelInput(itemFixedLevel(kind) || 1, { data: { role: 'equip-new', field: 'level' }, 'aria-label': 'level' })),
            el('td', null, this.qualityInput(0, kind, { data: { role: 'equip-new', field: 'quality' }, 'aria-label': 'quality' }))]),
     ];
   }
@@ -235,14 +244,28 @@ export class UnitCard extends HTMLElement {
       ? el('span', { class: `item-name ${itemOption(s.item_kind).cls}`, text: itemName(s.item_kind), title: `${s.item_kind} — can't be swapped` })
       : weapon ? this.slotPicker(kindOpts, () => itemOptionsFor(s.item_kind, s.slot, this.slotUnit()), at)
       : picker({ ...kindOpts, groups: itemGroups(groups, at) });
+    const numAttrs = f => ({ data: { role: 'equip', slot: s.slot, field: f }, 'aria-label': `${s.slot} ${f}` });
     const num = f => s[`${f}_off`] == null ? el('span', { class: 'muted', text: '—' })
-      : f === 'level' ? this.levelInput(s.level, { data: { role: 'equip', slot: s.slot, field: 'level' }, 'aria-label': `${s.slot} level` })
-      : this.qualityInput(s.quality, s.item_kind, { data: { role: 'equip', slot: s.slot, field: 'quality' }, 'aria-label': `${s.slot} quality` });
+      : f === 'level' ? this.levelInput(s.level, numAttrs('level'))
+      : this.qualityInput(s.quality, s.item_kind, numAttrs('quality'));
     const referenced = !!slotBlocked(this.comp, s);
     const box = checkbox(false, { data: { role: 'unequip', slot: s.slot }, disabled: referenced });
     const unequip = el('label', { class: 'x-toggle', title: referenced
         ? "This item is referenced elsewhere in the save, so it can't be removed safely" : 'Remove this item from the slot (you can then pick a replacement)' }, box, '×');
     const current = [el('td', null, kindCell), el('td', null, num('level')), el('td', null, num('quality'))];
+    // Level and quality follow the picked item: it takes its creation level
+    // if it has one, and a legendary drops its quality stars.
+    if (groups && s.level_off != null) kindCell.addEventListener('change', () => {
+      const kind = kindCell.value, same = kind === s.item_kind;
+      const [, lvCell, qCell] = current;
+      const lv = Number(lvCell.querySelector('input')?.value) || s.level;
+      lvCell.replaceChildren(this.levelInput(same ? s.level : itemFixedLevel(kind) || lv, numAttrs('level'), s.level));
+      if (s.quality_off != null) {
+        const q = Number(qCell.querySelector('input')?.value ?? s.quality);
+        qCell.replaceChildren(this.qualityInput(same ? s.quality : Math.min(q, itemQualityMax(kind)), kind, numAttrs('quality'), s.quality, same));
+      }
+      this.changed();
+    });
     const row = el('tr', null, el('th', { text: SLOT_LABELS[s.slot], title: s.slot }), ...current, el('td', null, unequip));
     row.dataset.slot = s.slot;
     // Unequipping turns the row into an empty slot with a picker for a

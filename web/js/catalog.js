@@ -255,13 +255,11 @@ function scaleItemValue(attr, v, rarity, quality, helmet) {
 }
 
 // Stats of a gear item at a level and quality, or null if it isn't gear.
-// Items with a fixed level always use it.
 export function itemStats(kind, level = 1, quality = 0) {
   const gear = ITEM_GEAR[kind];
   if (!gear) return null;
   const [req, fixed, skill, passive, weight] = gear;
   const type = ITEM_TYPES[kind], chain = typeChain(type), rarity = itemRarity(kind);
-  if (fixed) level = fixed;
   const helmet = chain.includes('Helmet');
   // The item's own bonuses win over its type's template; within each list
   // the last entry for an attribute wins.
@@ -281,12 +279,15 @@ export function itemStats(kind, level = 1, quality = 0) {
     bonuses.push(...part);
   }
   return {
-    level, fixedLevel: fixed || null, rarity, bonuses, weight,
+    level, madeAtLevel: fixed || null, rarity, bonuses, weight,
     requiredLevel: req || (level <= 2 ? 0 : Math.min(level - 1, C.MaxLevelLock)),
     skill: skill ? GEAR_SKILL_NAMES[skill] : null, passiveSkill: passive ? GEAR_SKILL_NAMES[passive] : null,
     twoHanded: chain.some(t => TWO_HANDED_TYPES.includes(t)),
   };
 }
+
+// The level the game creates an item at (crafted tiers: 3, 6, 9, 12, 15), or 0.
+export const itemFixedLevel = kind => ITEM_GEAR[kind]?.[1] || 0;
 
 // Tooltip text for a gear item: one line per fact. null if it isn't gear.
 export function itemTooltip(kind, level = 1, quality = 0) {
@@ -296,7 +297,7 @@ export function itemTooltip(kind, level = 1, quality = 0) {
   return [
     itemName(kind),
     head.filter(Boolean).join(' · '),
-    `At level ${st.level}${st.fixedLevel ? ' (fixed)' : ''}${quality ? `, quality ${quality}` : ''}:`,
+    `At level ${st.level}${quality ? `, quality ${quality}` : ''}${st.madeAtLevel && st.madeAtLevel !== st.level ? ` (made at level ${st.madeAtLevel})` : ''}:`,
     ...st.bonuses.map(b => `  ${b.value >= 0 ? '+' : ''}${b.value}${b.percent ? '%' : ''} ${b.name}`),
     st.requiredLevel ? `Requires unit level ${st.requiredLevel}` : 'No level requirement',
     st.skill ? `Skill: ${st.skill}` : null,
