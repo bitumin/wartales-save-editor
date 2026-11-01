@@ -10,9 +10,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { unpack } from '../web/js/codec.js';
 import {
-  ALL_TREE_SKILLS, BASE_STATS, classBaseStat, FACTION_PASSIVE_GROUPS, PERSONALITY_VALUES, TRAIT_OPTIONS, UNIT_FLAG_BITS, addableItems, itemOptionsFor, itemsForSlot,
+  ALL_TREE_SKILLS, BASE_STATS, classBaseStat, itemStats, FACTION_PASSIVE_GROUPS, PERSONALITY_VALUES, TRAIT_OPTIONS, UNIT_FLAG_BITS, addableItems, itemOptionsFor, itemsForSlot,
 } from '../web/js/catalog.js';
-import { CLASS_STATS, UP_VALUE_LEVEL_REF } from '../web/js/gamedata.js';
+import { CLASS_STATS, ITEM_GEAR, UP_VALUE_LEVEL_REF } from '../web/js/gamedata.js';
 import { buildModel } from '../web/js/save/model.js';
 import { findInventories, findResources, slotRemovalBlocker } from '../web/js/save/inventory.js';
 import { partyUnits, rosterRemovalBlocker, sumUpgrades } from '../web/js/save/unit.js';
@@ -48,6 +48,27 @@ let failed = 0;
   if (BASE_STATS.some(([, a]) => classBaseStat('Civil', a, 7) == null)) bad.push('Civil base stats missing');
   if (bad.length) { failed++; console.log(`✗ class base stats: ${bad.slice(0, 5).join('; ')}`); }
   else console.log(`✓ class base stats: ${Object.keys(CLASS_STATS).length} classes`);
+}
+// Gear stats: every gear item gives whole, finite stats at every level and
+// quality, never lower at a higher level (bonuses only grow), and a required
+// level within the game's range.
+{
+  const bad = [];
+  for (const kind of Object.keys(ITEM_GEAR)) for (const q of [0, 1, 2, 3]) {
+    let prev = null;
+    for (let lvl = 1; lvl <= UP_VALUE_LEVEL_REF; lvl++) {
+      const st = itemStats(kind, lvl, q);
+      if (st.bonuses.some(b => !Number.isInteger(b.value))) bad.push(`${kind}@${lvl}q${q}: non-integer stat`);
+      if (st.requiredLevel < 0 || st.requiredLevel > UP_VALUE_LEVEL_REF) bad.push(`${kind}@${lvl}: required level ${st.requiredLevel}`);
+      for (const b of st.bonuses) {
+        const p = prev?.find(x => x.attr === b.attr);
+        if (p && b.value >= 0 && b.value < p.value) bad.push(`${kind}.${b.attr}@${lvl}q${q}: ${p.value} → ${b.value}`);
+      }
+      prev = st.bonuses;
+    }
+  }
+  if (bad.length) { failed++; console.log(`✗ gear stats: ${bad.slice(0, 5).join('; ')}`); }
+  else console.log(`✓ gear stats: ${Object.keys(ITEM_GEAR).length} items`);
 }
 for (const f of files) {
   const t0 = performance.now();

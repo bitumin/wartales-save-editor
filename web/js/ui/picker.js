@@ -1,12 +1,14 @@
 // Searchable dropdown. A button shows the current choice; opening it gives a
 // filter box and a grouped, keyboard-navigable list.
 //
-//   picker({ groups: [[label, [{ id, text, hint?, cls? }]]], value?, placeholder,
+//   picker({ groups: [[label, [{ id, text, hint?, cls?, detail? }]]], value?, placeholder,
 //            action?: true, data?, 'aria-label'? })
 //
 // In value mode the element has `.value` / `dataset.orig` like a form control
 // and fires `change`. In action mode (`action: true`) it resets after each
-// pick and fires `pick` with `detail.id`.
+// pick and fires `pick` with `detail.id`. An option's `detail()` returns
+// lines describing it: shown under the list for the highlighted option, and
+// as the button's tooltip for the chosen one.
 
 import { el } from '../dom.js';
 
@@ -48,6 +50,7 @@ export class ItemPicker extends HTMLElement {
       el('span', { class: 'picker-caret', text: '▾', 'aria-hidden': 'true' }),
     ].filter(Boolean));
     this.button.classList.toggle('placeholder', !this._value || this.action);
+    this.button.title = (!this.action && it?.detail?.()?.join('\n')) || '';
   }
 
   toggle() { this.panel ? this.close() : this.open(); }
@@ -56,7 +59,8 @@ export class ItemPicker extends HTMLElement {
     this.search = el('input', { type: 'search', class: 'picker-search', placeholder: 'Type to filter…',
       'aria-label': 'filter', autocomplete: 'off' });
     this.list = el('div', { class: 'picker-list', role: 'listbox' });
-    this.panel = el('div', { class: 'picker-panel' }, this.search, this.list);
+    this.detail = el('div', { class: 'picker-detail', hidden: true });
+    this.panel = el('div', { class: 'picker-panel' }, this.search, this.list, this.detail);
     this.append(this.panel);
     this.search.addEventListener('input', () => this.renderList());
     this.search.addEventListener('keydown', e => this.onKey(e));
@@ -95,6 +99,8 @@ export class ItemPicker extends HTMLElement {
           'aria-selected': String(it.id === this._value) },
           el('span', { text: it.text }), it.hint ? el('span', { class: 'picker-hint', text: it.hint }) : null);
         opt.addEventListener('pointerdown', e => { e.preventDefault(); this.pick(it.id); });
+        opt.addEventListener('pointerenter', () => this.showDetail(it));
+        opt._item = it;
         this.list.append(opt);
         this.options.push(opt);
         shown++;
@@ -110,6 +116,13 @@ export class ItemPicker extends HTMLElement {
     this.active = Math.max(0, Math.min(i, this.options.length - 1));
     this.options.forEach((o, j) => o.classList.toggle('active', j === this.active));
     this.options[this.active]?.scrollIntoView({ block: 'nearest' });
+    this.showDetail(this.options[this.active]?._item);
+  }
+
+  showDetail(it) {
+    const lines = it?.detail?.();
+    this.detail.hidden = !lines?.length;
+    this.detail.replaceChildren(...(lines || []).map((t, i) => el('div', { class: i ? '' : 'picker-detail-title', text: t })));
   }
 
   onKey(e) {

@@ -203,14 +203,15 @@ export class UnitCard extends HTMLElement {
   }
 
   // A picker whose options depend on the unit's class; refreshed on class change.
-  slotPicker(opts, options) {
-    const p = picker({ ...opts, groups: itemGroups(options() || []) });
+  slotPicker(opts, options, at) {
+    const p = picker({ ...opts, groups: itemGroups(options() || [], at) });
     p._slotOptions = options;
+    p._at = at;
     return p;
   }
 
   refreshSlotPickers() {
-    for (const p of this.querySelectorAll('item-picker')) if (p._slotOptions) p.setGroups(itemGroups(p._slotOptions() || []));
+    for (const p of this.querySelectorAll('item-picker')) if (p._slotOptions) p.setGroups(itemGroups(p._slotOptions() || [], p._at));
   }
 
   // Item, level and quality cells for an item about to be equipped.
@@ -228,11 +229,12 @@ export class UnitCard extends HTMLElement {
   filledSlotRow(s) {
     const weapon = s.slot === 'weapon';
     const groups = itemOptionsFor(s.item_kind, s.slot, this.comp);
+    const at = { level: s.level ?? 1, quality: s.quality ?? 0 };     // a swap keeps the slot's level and quality
     const kindOpts = { value: s.item_kind, label: `${SLOT_LABELS[s.slot]} item`, data: { role: 'equip-kind', slot: s.slot } };
     const kindCell = !groups
       ? el('span', { class: `item-name ${itemOption(s.item_kind).cls}`, text: itemName(s.item_kind), title: `${s.item_kind} — can't be swapped` })
-      : weapon ? this.slotPicker(kindOpts, () => itemOptionsFor(s.item_kind, s.slot, this.slotUnit()))
-      : picker({ ...kindOpts, groups: itemGroups(groups) });
+      : weapon ? this.slotPicker(kindOpts, () => itemOptionsFor(s.item_kind, s.slot, this.slotUnit()), at)
+      : picker({ ...kindOpts, groups: itemGroups(groups, at) });
     const num = f => s[`${f}_off`] == null ? el('span', { class: 'muted', text: '—' })
       : f === 'level' ? this.levelInput(s.level, { data: { role: 'equip', slot: s.slot, field: 'level' }, 'aria-label': `${s.slot} level` })
       : this.qualityInput(s.quality, s.item_kind, { data: { role: 'equip', slot: s.slot, field: 'quality' }, 'aria-label': `${s.slot} quality` });

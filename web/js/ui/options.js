@@ -1,19 +1,21 @@
 // Picker option builders and display helpers shared by the editor views.
 
 import {
-  OTHER_CLASSES, RARITY_NAMES, STARTER_CLASSES, className, itemName, itemRarity, itemTypeName,
+  OTHER_CLASSES, RARITY_NAMES, STARTER_CLASSES, className, itemName, itemRarity, itemTooltip, itemTypeName,
 } from '../catalog.js';
 
 const typeLabel = t => t.replace(/([a-z])([A-Z0-9])/g, '$1 $2');
 
-export const itemOption = id => ({
+// `at` = { level, quality } the gear tooltip is computed for (default 1 / 0).
+export const itemOption = (id, at = {}) => ({
   id,
   text: itemName(id),
   hint: [typeLabel(itemTypeName(id)), itemRarity(id) ? RARITY_NAMES[itemRarity(id)] : ''].filter(Boolean).join(' · '),
   cls: `rarity-${itemRarity(id)}`,
+  detail: () => itemTooltip(id, at.level, at.quality),
 });
 
-export const itemGroups = groups => groups.map(([type, ids]) => [typeLabel(type), ids.map(itemOption)]);
+export const itemGroups = (groups, at) => groups.map(([type, ids]) => [typeLabel(type), ids.map(id => itemOption(id, at))]);
 
 export function classGroups(current) {
   const opt = id => ({ id, text: className(id), hint: className(id) === id ? '' : id });

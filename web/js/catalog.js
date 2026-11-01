@@ -4,7 +4,8 @@
 
 import {
   ALL_CLASSES, ALL_TRAITS, ATTRIBUTE_DEFAULTS, CLASS_NAMES, CLASS_STATS, CLASS_WEAPONS, CLASS_TREES, ITEM_NAMES, ITEM_RARITY, ITEM_TYPES, ITEM_TYPE_PARENTS,
-  SKILLS, TRAIT_NAMES, UP_VALUE_LEVEL_REF,
+  SKILLS, TRAIT_NAMES, UP_VALUE_LEVEL_REF, ITEM_GEAR, ITEM_BONUSES, TYPE_BASE_BONUS, TWO_HANDED_TYPES, ATTRIBUTE_INFO,
+  GEAR_SKILL_NAMES, ITEM_CONSTS,
 } from './gamedata.js';
 
 // [internal item kind, label]. ActionPoint is shown in-game as Valour. The
@@ -229,6 +230,80 @@ export const itemTypeName = kind => ITEM_TYPES[kind] || '';
 
 // Quality stars 1–3 exist in the game; Legendary items are never improved.
 export const itemQualityMax = kind => itemRarity(kind) === 3 ? 0 : 3;
+
+// ---------------------------------------------------------------------------
+// Gear stats as the game computes them (st.item.Quality: computeBonus,
+// scaleValue, checkBonus, getRequiredLevel). A bonus grows geometrically from
+// `value` at its start level to `upValue` at UP_VALUE_LEVEL_REF, then rarity
+// and quality multiply it (each step adds at least +1, or +2 from Rare up).
+// Attributes marked noScaling skip those multipliers; Guard instead gets
+// +quality and +1 / +2 for Uncommon / Rare.
+const C = ITEM_CONSTS;
+function scaleItemValue(attr, v, rarity, quality, helmet) {
+  let r = Math.floor(v);
+  if (attr === 'Guard') {
+    if (quality !== 10) r += quality;
+    if (rarity === 1) r += 1; else if (rarity === 2) r += 2;
+  }
+  if (ATTRIBUTE_INFO[attr]?.[2]) return r;
+  const rarityMul = [null, C.ItemRarityBonusU, C.ItemRarityBonusR, C.ItemRarityBonusL][rarity];
+  const withRarity = rarityMul ? Math.max(Math.round(v * rarityMul), r + (rarity === 1 ? 1 : 2)) : r;
+  const qualityMul = [null, C.ItemQualityBonus1, C.ItemQualityBonus2, C.ItemQualityBonus3][quality];
+  if (!qualityMul) return withRarity;                  // quality 0, or 10 (fixed legendary)
+  const h = helmet ? C.ItemQualityBonusHelmet : 0;
+  return Math.max(Math.round(withRarity * (qualityMul + h)), withRarity + quality);
+}
+
+// Stats of a gear item at a level and quality, or null if it isn't gear.
+// Items with a fixed level always use it.
+export function itemStats(kind, level = 1, quality = 0) {
+  const gear = ITEM_GEAR[kind];
+  if (!gear) return null;
+  const [req, fixed, skill, passive, weight] = gear;
+  const type = ITEM_TYPES[kind], chain = typeChain(type), rarity = itemRarity(kind);
+  if (fixed) level = fixed;
+  const helmet = chain.includes('Helmet');
+  // The item's own bonuses win over its type's template; within each list
+  // the last entry for an attribute wins.
+  const seen = new Set(), bonuses = [];
+  for (const list of [ITEM_BONUSES[kind] || [], TYPE_BASE_BONUS[type] || []]) {
+    const part = [];
+    for (let i = list.length - 1; i >= 0; i--) {
+      const [attr, value, up, from, minQuality, pct] = list[i];
+      if ((minQuality != null && quality < minQuality) || (from != null && level < from) || seen.has(attr)) continue;
+      seen.add(attr);
+      const start = from ?? 1;
+      const v = up == null || !value ? value
+        : Math.round(value * (up / value) ** ((level - start) / (UP_VALUE_LEVEL_REF - start)));
+      const [name = attr, isPercent] = ATTRIBUTE_INFO[attr] || [];
+      part.unshift({ attr, name, value: scaleItemValue(attr, v, rarity, quality, helmet), percent: !!(pct || isPercent) });
+    }
+    bonuses.push(...part);
+  }
+  return {
+    level, fixedLevel: fixed || null, rarity, bonuses, weight,
+    requiredLevel: req || (level <= 2 ? 0 : Math.min(level - 1, C.MaxLevelLock)),
+    skill: skill ? GEAR_SKILL_NAMES[skill] : null, passiveSkill: passive ? GEAR_SKILL_NAMES[passive] : null,
+    twoHanded: chain.some(t => TWO_HANDED_TYPES.includes(t)),
+  };
+}
+
+// Tooltip text for a gear item: one line per fact. null if it isn't gear.
+export function itemTooltip(kind, level = 1, quality = 0) {
+  const st = itemStats(kind, level, quality);
+  if (!st) return null;
+  const head = [ITEM_TYPES[kind].replace(/([a-z])([A-Z0-9])/g, '$1 $2'), RARITY_NAMES[st.rarity], st.twoHanded ? 'two-handed' : null];
+  return [
+    itemName(kind),
+    head.filter(Boolean).join(' · '),
+    `At level ${st.level}${st.fixedLevel ? ' (fixed)' : ''}${quality ? `, quality ${quality}` : ''}:`,
+    ...st.bonuses.map(b => `  ${b.value >= 0 ? '+' : ''}${b.value}${b.percent ? '%' : ''} ${b.name}`),
+    st.requiredLevel ? `Requires unit level ${st.requiredLevel}` : 'No level requirement',
+    st.skill ? `Skill: ${st.skill}` : null,
+    st.passiveSkill ? `Passive: ${st.passiveSkill}` : null,
+    st.weight ? `Weight ${st.weight}` : null,
+  ].filter(Boolean);
+}
 
 // Item types each equipment slot accepts, for equipping into an empty slot.
 // trinket2/3 never appear filled in real saves, so they're left alone.

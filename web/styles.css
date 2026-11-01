@@ -198,6 +198,8 @@ item-picker { display: block; position: relative; min-width: 0; }
 .picker-opt { display: flex; justify-content: space-between; gap: 8px; padding: 4px 8px; border-radius: 3px; cursor: pointer; font-size: 13px; }
 .picker-opt.active { background: var(--accent-dim); color: var(--bg); }
 .picker-opt.active .picker-hint { color: var(--bg); }
+.picker-detail { border-top: 1px solid var(--border); padding: 6px 10px; font-size: 12px; line-height: 1.45; color: var(--text-dim, var(--text)); white-space: pre; }
+.picker-detail-title { font-weight: 600; color: var(--text); }
 .picker-opt[aria-selected="true"] { font-weight: 600; }
 .picker-empty { color: var(--text-faint); font-size: 12px; padding: 6px 8px; }
 
