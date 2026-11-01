@@ -9,6 +9,7 @@
 //   resources:  { [itemKind]: qty },
 //   wanted:     { [field]: number|bool },
 //   paths:      [{ path, field: 'level'|'xp', val }],
+//   talents?:   { add?: [id], remove?: [id] },   (troop talents, Progress.learntMeta)
 //   companions: [{ key (uid), name, label, class?, resetBuild?, ints?: {field: v}, rank?,
 //                  stats?: {attr: total}, traitAdd?: [], traitRemove?: [],
 //                  skillAdd?: [], skillRemove?: [], equipKinds?: {slot: kind},
@@ -35,7 +36,7 @@ import {
 } from './unit-edit.js';
 import {
   WANTED_FIELDS, findGameOptions, findProgress, findWanted, headerBool, patchHeaderBool, patchPathField,
-  patchWantedField,
+  patchWantedField, setLearntMeta,
 } from './world.js';
 
 const hex = v => `0x${(v >>> 0).toString(16)}`;
@@ -45,7 +46,7 @@ const titleText = t => t || '(none)';
 export function countEdits(e) {
   return Object.keys(e.resources).length + Object.keys(e.wanted).length + e.paths.length
        + e.companions.length + e.inventory.length + (e.inventoryAdd?.length || 0)
-       + Object.keys(e.options || {}).length;
+       + Object.keys(e.options || {}).length + (e.talents?.add?.length || 0) + (e.talents?.remove?.length || 0);
 }
 
 export function applyEdits(srcBody, edits, srcHeader = null) {
@@ -100,6 +101,15 @@ export function applyEdits(srcBody, edits, srcHeader = null) {
     const prog = findProgress(M());
     if (!prog) { err('Progress block not found'); break; }
     step(() => patchPathField(body, prog, path, field, val), r => `path ${path}.${field}: ${r.old} → ${val}`);
+  }
+  if (edits.talents?.add?.length || edits.talents?.remove?.length) {
+    const prog = findProgress(M());
+    if (!prog) err('Progress block not found');
+    else {
+      const drop = new Set(edits.talents.remove || []), add = (edits.talents.add || []).filter(t => !prog.learntMeta.includes(t));
+      const parts = [...add.map(t => `+${t}`), ...[...drop].map(t => `−${t}`)];
+      step(() => setLearntMeta(body, prog, [...prog.learntMeta.filter(t => !drop.has(t)), ...add]), `talents: ${parts.join(', ')}`);
+    }
   }
 
   // 4. Units. Each step re-reads the unit, so offsets are always current.
@@ -280,6 +290,11 @@ export async function packAndVerify(state, body, edits, placements = [], header 
       const got = prog?.pathInfo.find(p => p.path === path)?.[field];
       check(got === val, `path ${path}.${field}: ${got}`, val);
     }
+  }
+  if (edits.talents) {
+    const have = new Set(findProgress(m)?.learntMeta || []);
+    for (const t of edits.talents.add || []) check(have.has(t), `talent ${t}: ${have.has(t) ? 'learnt' : 'missing'}`, 'learnt');
+    for (const t of edits.talents.remove || []) check(!have.has(t), `talent ${t}: ${have.has(t) ? 'learnt' : 'removed'}`, 'removed');
   }
 
   const party = partyUnits(m);

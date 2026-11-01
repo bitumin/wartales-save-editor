@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { unpack } from '../web/js/codec.js';
 import {
-  ALL_TREE_SKILLS, BASE_STATS, classBaseStat, itemStats, FACTION_PASSIVE_GROUPS, PERSONALITY_VALUES, TRAIT_OPTIONS, UNIT_FLAG_BITS, addableItems, itemOptionsFor, itemsForSlot,
+  ALL_TREE_SKILLS, BASE_STATS, TALENT_GROUPS, classBaseStat, itemStats, FACTION_PASSIVE_GROUPS, PERSONALITY_VALUES, TRAIT_OPTIONS, UNIT_FLAG_BITS, addableItems, itemOptionsFor, itemsForSlot,
 } from '../web/js/catalog.js';
 import { CLASS_STATS, ITEM_GEAR, UP_VALUE_LEVEL_REF } from '../web/js/gamedata.js';
 import { buildModel } from '../web/js/save/model.js';
@@ -90,6 +90,11 @@ for (const f of files) {
   if (wanted) Object.assign(edits.wanted, { current: wanted.current + 0.1, active: !wanted.active });
   const p0 = prog?.pathInfo.find(p => p.path);
   if (p0) edits.paths.push({ path: p0.path, field: 'xp', val: cross(p0.xp) });
+  // Troop talents: learn one (the second Valour talent if missing) and forget one.
+  if (prog?.meta_off != null) {
+    const add = ['ActionPointBonus2', ...TALENT_GROUPS.flatMap(([, ids]) => ids)].find(t => !prog.learntMeta.includes(t));
+    edits.talents = { add: [add], remove: prog.learntMeta.slice(0, 1) };
+  }
 
   // Inventories: change a stack, level up a piece of gear, remove one item,
   // add a stackable and a weapon into empty slots.

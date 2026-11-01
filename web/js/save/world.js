@@ -1,9 +1,9 @@
 // Single-instance global blocks read from the save model: st.player.Wanted
 // (suspicion), st.player.Progress (path levels / xp) and the game options.
 
-import { readVarint, setVarint, tryReadString, viewOf } from '../codec.js';
+import { concatBytes, encodeString, encodeVarint, readVarint, setVarint, spliceBytes, tryReadString, viewOf } from '../codec.js';
 import { f32Sane, LIMITS } from '../limits.js';
-import { fieldOff, fieldType, f32, int, objFields } from './model.js';
+import { fieldEnd, fieldOff, fieldType, f32, int, objFields } from './model.js';
 
 // Every Wanted field is fixed width (F32 or Bool), so edits are in place.
 export const WANTED_FIELDS = [
@@ -57,7 +57,23 @@ export function findProgress(m) {
     const xp_off = p; let xp; [xp, p] = readVarint(b, p);
     pathInfo.push({ path, completed, level, level_off, xp, xp_off });
   }
-  return { obj: o, pathInfo };
+  // learntMeta: Array<String> — the troop's talents (Compendium, path trees).
+  const learntMeta = [];
+  const meta_off = fieldOff(o, 'learntMeta'), meta_end = fieldEnd(o, 'learntMeta');
+  if (meta_off != null) {
+    [n, p] = readVarint(b, meta_off);
+    for (let i = 0; i < n - 1; i++) { const rs = tryReadString(b, p); if (rs[0] != null) learntMeta.push(rs[0]); p = rs[1]; }
+  }
+  return { obj: o, pathInfo, learntMeta, meta_off, meta_end };
+}
+
+// Replace the troop's talent list.
+export function setLearntMeta(body, prog, talents) {
+  if (prog.meta_off == null) throw new Error('Progress.learntMeta not located');
+  if (talents.length > LIMITS.talentEntries) throw new Error(`more than ${LIMITS.talentEntries} talents`);
+  const bad = talents.find(t => !/^[A-Za-z][A-Za-z0-9_]*$/.test(t));
+  if (bad) throw new Error(`'${bad}' is not a valid talent id`);
+  return spliceBytes(body, prog.meta_off, prog.meta_end, concatBytes([encodeVarint(talents.length + 1), ...talents.map(encodeString)]));
 }
 
 export function patchPathField(body, prog, pathName, field, newVal) {

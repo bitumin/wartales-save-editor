@@ -5,7 +5,7 @@
 import {
   ALL_CLASSES, ALL_TRAITS, ATTRIBUTE_DEFAULTS, CLASS_NAMES, CLASS_STATS, CLASS_WEAPONS, CLASS_TREES, ITEM_NAMES, ITEM_RARITY, ITEM_TYPES, ITEM_TYPE_PARENTS,
   SKILLS, TRAIT_NAMES, UP_VALUE_LEVEL_REF, ITEM_GEAR, ITEM_BONUSES, TYPE_BASE_BONUS, TWO_HANDED_TYPES, ATTRIBUTE_INFO,
-  GEAR_SKILL_NAMES, ITEM_CONSTS,
+  GEAR_SKILL_NAMES, ITEM_CONSTS, TALENT_GROUPS, TALENT_REQUIRES, VALOUR,
 } from './gamedata.js';
 
 // [internal item kind, label]. ActionPoint is shown in-game as Valour. The
@@ -304,6 +304,18 @@ export function itemTooltip(kind, level = 1, quality = 0) {
     st.passiveSkill ? `Passive: ${st.passiveSkill}` : null,
     st.weight ? `Weight ${st.weight}` : null,
   ].filter(Boolean);
+}
+
+// ---------------------------------------------------------------------------
+// Troop talents (Progress.learntMeta) and maximum Valour.
+export { TALENT_GROUPS };
+export const talentRequires = id => TALENT_REQUIRES[id] || [];
+// st.player.GlobalInventory.getMaxActionPoints, from what the save holds:
+// base + talents + Natural Born Leader units. Tents, meals and troop morale
+// add more in-game.
+export function maxValour(talents, leaders) {
+  const fromTalents = talents.reduce((t, id) => t + (VALOUR.talents[id] || 0), 0);
+  return { base: VALOUR.base, fromTalents, fromLeaders: leaders * VALOUR.leader, total: VALOUR.base + fromTalents + leaders * VALOUR.leader };
 }
 
 // Item types each equipment slot accepts, for equipping into an empty slot.

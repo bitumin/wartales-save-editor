@@ -21,6 +21,7 @@ export const LIMITS = {
   salary:         [0, 100_000],
   pathLevel:      [0, 100],
   pathXp:         [0, 10_000_000],
+  talentEntries:  500,         // st.player.Progress.learntMeta length
   itemLevel:      [0, 0x7fffffff],
   itemQuality:    [0, 4],
   quantity:       [0, RESOURCE_MAX],

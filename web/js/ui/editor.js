@@ -3,7 +3,7 @@
 
 import { el, option } from '../dom.js';
 import { unpack } from '../codec.js';
-import { RESOURCE_LABEL, itemName } from '../catalog.js';
+import { RESOURCE_LABEL, TALENT_GROUPS, itemName, maxValour, talentRequires } from '../catalog.js';
 import { anyWidthRange, capped, GAME, LIMITS } from '../limits.js';
 import { buildModel } from '../save/model.js';
 import { findInventories, findResources } from '../save/inventory.js';
@@ -11,7 +11,7 @@ import { partyUnits, rosterRemovalBlocker } from '../save/unit.js';
 import { WANTED_FIELDS, findGameOptions, findProgress, findWanted } from '../save/world.js';
 import { applyEdits, countEdits, packAndVerify } from '../save/apply.js';
 import { changedValue, checkbox, field, floatInput, intInput, isInvalid, resetControl, trackedSelect } from './fields.js';
-import { resetChips } from './chips.js';
+import { chipEditor, pendingChips, resetChips } from './chips.js';
 import { INVENTORY_LABELS } from './options.js';
 import './unit-card.js';
 import './inventory-view.js';
@@ -147,11 +147,12 @@ class WartalesEditor extends HTMLElement {
   overviewSection() {
     const { resources, wanted: w, progress } = this.state;
     const parts = [];
+    this.valourNote = el('p', { class: 'hint' });
     if (resources.length) parts.push(el('div', { class: 'ov-block' }, el('h3', { text: 'Resources' }),
       el('div', { class: 'grid g4' }, resources.map(r =>
         field(RESOURCE_LABEL[r.name] || itemName(r.name), intInput(r.value, anyWidthRange(LIMITS.quantity),
           { data: { role: 'resource', name: r.name } })))),
-      el('p', { class: 'hint', text: 'Valour is capped by the game at your troop\'s maximum (5 plus upgrades); higher values are lowered to it on load.' })));
+      this.valourNote));
     if (w) {
       const f32 = { min: LIMITS.f32[0], max: LIMITS.f32[1] };
       parts.push(el('div', { class: 'ov-block' }, el('h3', { text: 'Wanted' }),
@@ -171,6 +172,19 @@ class WartalesEditor extends HTMLElement {
       parts.push(el('div', { class: 'ov-block' }, el('h3', { text: 'Game mode' }),
         el('div', { class: 'grid g2' }, field('Enemy levels', mode)),
         el('p', { class: 'hint', text: 'Chosen when the campaign starts. Changing it here rewrites the save and its load-menu entry; check in-game how already-spawned enemies react.' })));
+    }
+    if (progress?.meta_off != null) {
+      const listed = new Set(TALENT_GROUPS.flatMap(([, ids]) => ids));
+      const other = progress.learntMeta.filter(id => !listed.has(id));
+      const hint = id => {
+        const req = talentRequires(id);
+        return req.length ? `needs ${req.map(itemName).join(', ')}` : '';
+      };
+      parts.push(el('div', { class: 'ov-block talents' }, el('h3', { text: 'Troop talents' }),
+        chipEditor({ items: progress.learntMeta.map(id => ({ id })), role: 'talent', max: LIMITS.talentEntries,
+          groups: other.length ? [...TALENT_GROUPS, ['Other (learnt in this save)', other]] : TALENT_GROUPS,
+          label: itemName, hint, placeholder: 'Learn a talent…', onChange: () => this.refreshStatus() }),
+        el('p', { class: 'hint', text: 'Compendium and path talents. Adding one here skips its cost (Knowledge or path points) and its prerequisites; check them in-game.' })));
     }
     if (paths.length) parts.push(el('div', { class: 'ov-block' }, el('h3', { text: 'Paths' }),
       el('table', { class: 'paths' },
@@ -239,7 +253,29 @@ class WartalesEditor extends HTMLElement {
     return n + this.querySelectorAll(PENDING).length;
   }
 
+  // Max Valour from the pending talents and the roster's Natural Born
+  // Leaders, including pending trait and roster changes.
+  updateValourNote() {
+    const note = this.valourNote, prog = this.state?.progress;
+    if (!note || !this.state.resources.some(r => r.name === 'ActionPoint')) { if (note) note.hidden = true; return; }
+    const drop = new Set(pendingChips(this, 'talent', 'remove'));
+    const talents = [...(prog?.learntMeta || []).filter(t => !drop.has(t)), ...pendingChips(this, 'talent', 'add')];
+    let leaders = 0;
+    for (const card of this.querySelectorAll('unit-card')) {
+      const c = card.comp;
+      if (c.where !== 'roster' || card.querySelector('[data-role="remove"]')?.checked) continue;
+      const gone = new Set(pendingChips(card, 'trait', 'remove'));
+      const traits = [...(c.post?.traits || []).map(t => t.trait_kind).filter(t => !gone.has(t)), ...pendingChips(card, 'trait', 'add')];
+      if (traits.includes('LeaderSoul')) leaders++;
+    }
+    const v = maxValour(talents, leaders);
+    note.textContent = `Max Valour ${v.total} = ${v.base} base + ${v.fromTalents} from talents + ${v.fromLeaders} from `
+      + `${leaders} Natural Born Leader${leaders === 1 ? '' : 's'}. A tent, meals and high morale add more in-game. `
+      + 'Valour above the maximum is lowered to it when the save loads.';
+  }
+
   refreshStatus() {
+    this.updateValourNote();
     if (!this.status) return;
     let dirty = 0, invalid = 0;
     const perScope = new Map();
@@ -299,6 +335,8 @@ class WartalesEditor extends HTMLElement {
     each('wanted', (c, v) => { e.wanted[c.dataset.field] = v; });
     each('path', (c, v) => e.paths.push({ path: c.dataset.path, field: c.dataset.field, val: v }));
     each('game-mode', (c, v) => { e.options.noScaling = v === 'locked'; });
+    const tAdd = pendingChips(this, 'talent', 'add'), tRemove = pendingChips(this, 'talent', 'remove');
+    if (tAdd.length || tRemove.length) e.talents = { add: tAdd, remove: tRemove };
     for (const card of this.querySelectorAll('unit-card')) {
       const u = card.collect();
       if (u) e.companions.push(u);
