@@ -143,16 +143,19 @@ class WartalesEditor extends HTMLElement {
     return sec;
   }
 
-  // Resources, Wanted and Paths share one compact panel.
+  // Resources, Wanted, game mode and Paths share one compact panel; troop
+  // talents span its full width underneath.
   overviewSection() {
     const { resources, wanted: w, progress } = this.state;
     const parts = [];
-    this.valourNote = el('p', { class: 'hint' });
+    this.valourMax = el('span', { class: 'field-max' });
     if (resources.length) parts.push(el('div', { class: 'ov-block' }, el('h3', { text: 'Resources' }),
-      el('div', { class: 'grid g4' }, resources.map(r =>
-        field(RESOURCE_LABEL[r.name] || itemName(r.name), intInput(r.value, anyWidthRange(LIMITS.quantity),
-          { data: { role: 'resource', name: r.name } })))),
-      this.valourNote));
+      el('div', { class: 'grid g4' }, resources.map(r => {
+        const f = field(RESOURCE_LABEL[r.name] || itemName(r.name), intInput(r.value, anyWidthRange(LIMITS.quantity),
+          { data: { role: 'resource', name: r.name } }));
+        if (r.name === 'ActionPoint') f.querySelector('.field-label').append(' ', this.valourMax);
+        return f;
+      }))));
     if (w) {
       const f32 = { min: LIMITS.f32[0], max: LIMITS.f32[1] };
       parts.push(el('div', { class: 'ov-block' }, el('h3', { text: 'Wanted' }),
@@ -173,6 +176,15 @@ class WartalesEditor extends HTMLElement {
         el('div', { class: 'grid g2' }, field('Enemy levels', mode)),
         el('p', { class: 'hint', text: 'Chosen when the campaign starts. Changing it here rewrites the save and its load-menu entry; check in-game how already-spawned enemies react.' })));
     }
+    if (paths.length) parts.push(el('div', { class: 'ov-block' }, el('h3', { text: 'Paths' }),
+      el('table', { class: 'paths' },
+        el('thead', null, el('tr', null, el('th'), el('th', { text: 'Level' }), el('th', { text: 'XP' }))),
+        el('tbody', null, paths.map(p => el('tr', null,
+          el('th', null, p.path.replace(/^Path/, ''), p.completed ? el('span', { class: 'tag', text: 'done' }) : null),
+          el('td', null, intInput(p.level, anyWidthRange(capped(p.level, GAME.pathLevel, LIMITS.pathLevel)),
+            { data: { role: 'path', path: p.path, field: 'level' }, 'aria-label': `${p.path} level` })),
+          el('td', null, intInput(p.xp, anyWidthRange(LIMITS.pathXp),
+            { data: { role: 'path', path: p.path, field: 'xp' }, 'aria-label': `${p.path} xp` }))))))));
     if (progress?.meta_off != null) {
       const listed = new Set(TALENT_GROUPS.flatMap(([, ids]) => ids));
       const other = progress.learntMeta.filter(id => !listed.has(id));
@@ -186,15 +198,6 @@ class WartalesEditor extends HTMLElement {
           label: itemName, hint, placeholder: 'Learn a talent…', onChange: () => this.refreshStatus() }),
         el('p', { class: 'hint', text: 'Compendium and path talents. Adding one here skips its cost (Knowledge or path points) and its prerequisites; check them in-game.' })));
     }
-    if (paths.length) parts.push(el('div', { class: 'ov-block' }, el('h3', { text: 'Paths' }),
-      el('table', { class: 'paths' },
-        el('thead', null, el('tr', null, el('th'), el('th', { text: 'Level' }), el('th', { text: 'XP' }))),
-        el('tbody', null, paths.map(p => el('tr', null,
-          el('th', null, p.path.replace(/^Path/, ''), p.completed ? el('span', { class: 'tag', text: 'done' }) : null),
-          el('td', null, intInput(p.level, anyWidthRange(capped(p.level, GAME.pathLevel, LIMITS.pathLevel)),
-            { data: { role: 'path', path: p.path, field: 'level' }, 'aria-label': `${p.path} level` })),
-          el('td', null, intInput(p.xp, anyWidthRange(LIMITS.pathXp),
-            { data: { role: 'path', path: p.path, field: 'xp' }, 'aria-label': `${p.path} xp` }))))))));
     if (!parts.length) return null;
     return this.section('Troop', 'troop', el('div', { class: 'overview' }, parts),
       el('p', { class: 'muted small', text: 'Hover a field to see its allowed range.' }));
@@ -256,8 +259,8 @@ class WartalesEditor extends HTMLElement {
   // Max Valour from the pending talents and the roster's Natural Born
   // Leaders, including pending trait and roster changes.
   updateValourNote() {
-    const note = this.valourNote, prog = this.state?.progress;
-    if (!note || !this.state.resources.some(r => r.name === 'ActionPoint')) { if (note) note.hidden = true; return; }
+    const note = this.valourMax, prog = this.state?.progress;
+    if (!note) return;
     const drop = new Set(pendingChips(this, 'talent', 'remove'));
     const talents = [...(prog?.learntMeta || []).filter(t => !drop.has(t)), ...pendingChips(this, 'talent', 'add')];
     let leaders = 0;
@@ -269,7 +272,8 @@ class WartalesEditor extends HTMLElement {
       if (traits.includes('LeaderSoul')) leaders++;
     }
     const v = maxValour(talents, leaders);
-    note.textContent = `Max Valour ${v.total} = ${v.base} base + ${v.fromTalents} from talents + ${v.fromLeaders} from `
+    note.textContent = `max ${v.total}`;
+    note.title = `Max Valour ${v.total} = ${v.base} base + ${v.fromTalents} from talents + ${v.fromLeaders} from `
       + `${leaders} Natural Born Leader${leaders === 1 ? '' : 's'}. A tent, meals and high morale add more in-game. `
       + 'Valour above the maximum is lowered to it when the save loads.';
   }

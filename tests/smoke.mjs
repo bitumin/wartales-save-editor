@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { unpack } from '../web/js/codec.js';
 import {
-  ALL_TREE_SKILLS, BASE_STATS, TALENT_GROUPS, classBaseStat, itemStats, FACTION_PASSIVE_GROUPS, PERSONALITY_VALUES, TRAIT_OPTIONS, UNIT_FLAG_BITS, addableItems, itemOptionsFor, itemsForSlot,
+  ALL_TREE_SKILLS, BASE_STATS, PROFESSION_LIST, TALENT_GROUPS, classBaseStat, itemStats, FACTION_PASSIVE_GROUPS, PERSONALITY_VALUES, TRAIT_OPTIONS, UNIT_FLAG_BITS, addableItems, itemOptionsFor, itemsForSlot,
 } from '../web/js/catalog.js';
 import { CLASS_STATS, ITEM_GEAR, UP_VALUE_LEVEL_REF } from '../web/js/gamedata.js';
 import { buildModel } from '../web/js/save/model.js';
@@ -148,6 +148,14 @@ for (const f of files) {
     edits.companions.push({ key: swapper.key, name: swapper.name, label: swapper.name, class: cls,
                             unequip: ['weapon'], equipAdd: { weapon: { kind, level: 2, quality: 1 } } });
     edited.add(swapper.key);
+  }
+  // Professions: switch one unit's profession, give one without a profession one.
+  for (const c of [comps.find(c => !edited.has(c.key) && c.job), comps.find(c => !edited.has(c.key) && !c.job)]) {
+    if (!c) continue;
+    const have = new Set(c.post.traits.map(t => t.trait_kind));
+    const job = PROFESSION_LIST.find(j => !have.has(j));
+    edits.companions.push({ key: c.key, name: c.name, label: c.name, job });
+    edited.add(c.key);
   }
   const removable = comps.find(c => !edited.has(c.key) && !rosterRemovalBlocker(c));
   if (removable) { edits.companions.push({ key: removable.key, name: removable.name, remove: true }); edited.add(removable.key); }

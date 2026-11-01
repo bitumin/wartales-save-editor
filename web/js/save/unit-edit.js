@@ -9,7 +9,7 @@ import {
 import { BASE_CLASS, PERSONALITY_VALUES, itemSubclassFor } from '../catalog.js';
 import { encodeNewItem, nextUid } from './inventory.js';
 import { LIMITS } from '../limits.js';
-import { fieldOff, removalBlocker } from './model.js';
+import { fieldEnd, fieldOff, int, removalBlocker } from './model.js';
 import { UNIT_TRAIT_CLID, looksLikeSkill, rosterRemovalBlocker } from './unit.js';
 
 const inRange = (v, [lo, hi]) => Number.isInteger(v) && v >= lo && v <= hi;
@@ -215,6 +215,43 @@ export function patchProfession(body, comp, name, level) {
     .filter(Boolean).sort((a, b) => b[1] - a[1]);
   for (const [cur, off] of targets) body = setVarint(body, off, cur, level);
   return { ok: true, body, old: jl?.level ?? trait.level };
+}
+
+// =========================================================
+//  PROFESSION (st.Unit.job / jobsLevel)
+// =========================================================
+// jobsLevel: Map<String,Int> — the level reached in each profession the unit
+// has had. Set one entry, appending it when missing (a null map becomes a
+// one-entry map).
+export function setJobLevel(body, comp, job, level) {
+  const post = comp.post;
+  if (!inRange(level, LIMITS.jobLevel)) throw new Error(`${comp.name}.${job}: level ${level} out of range`);
+  const e = post.jobsLevel.find(j => j.job === job);
+  if (e) return e.level === level ? body : setVarint(body, e.level_off, e.level, level);
+  body = spliceBytes(body, post.jl_end_off, post.jl_end_off, concatBytes([encodeString(job), encodeVarint(level)]));
+  const [np1] = readVarint(body, post.jl_lp1_off);
+  return setVarint(body, post.jl_lp1_off, np1, np1 === 0 ? 2 : np1 + 1);
+}
+
+// Point st.Unit.job at one of the unit's traits (by uid). The trait list
+// comes before job, so the trait is already defined and job holds its uid.
+export function setJobRef(body, comp, uid) {
+  if (!comp.post.traits.some(t => t.uid === uid)) throw new Error(`${comp.name}: trait #${uid} is not one of the unit's traits`);
+  return spliceBytes(body, comp.job_off, comp.job_end_off, encodeVarint(uid));
+}
+
+// Turn the unit's job trait into another profession in place (references to
+// the trait stay valid): kind → newJob, level → `level`, xp → 0. Fields are
+// rewritten back to front so earlier offsets stay valid.
+export function rewriteJobTrait(body, comp, newJob, level) {
+  const t = comp.job_obj;
+  if (!t) throw new Error(`${comp.name}: no profession to change`);
+  const m = comp.model;
+  const xpOff = fieldOff(t, 'xp'), lvOff = fieldOff(t, 'level'), kindOff = fieldOff(t, 'kind');
+  if (!(kindOff < lvOff && lvOff < xpOff)) throw new Error(`${comp.name}: unexpected trait layout`);
+  body = setVarint(body, xpOff, int(m, xpOff), 0);
+  body = setVarint(body, lvOff, int(m, lvOff), level);
+  return spliceBytes(body, kindOff, fieldEnd(t, 'kind'), encodeString(newJob));
 }
 
 // =========================================================

@@ -228,6 +228,8 @@ tr.emptying .gone { opacity: .45; text-decoration: line-through; margin-right: .
 /* ---------- troop overview (resources / wanted / paths) ---------- */
 .overview { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 16px 24px; }
 .ov-block { min-width: 0; }
+.overview .ov-block.talents { grid-column: 1 / -1; }
+.field-max { color: var(--text-faint); font-weight: normal; cursor: help; }
 table.paths td { width: 34%; }
 
 /* ---------- unit cards ---------- */

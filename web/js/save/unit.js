@@ -125,9 +125,14 @@ function unitComp(m, u, rosterItem, idx) {
     traits_lp1_off: F('traits'), traits_end_off: fieldEnd(u, 'traits'), insertAt: fieldEnd(u, 'traits'),
     baseSalary: int(m, F('baseSalary')), baseSalary_off: F('baseSalary'),
     dueSalary: int(m, F('dueSalary')), dueSalary_off: F('dueSalary'),
-    jobsLevel: jobsLevelOf(m, F('jobsLevel')), jl_lp1_off: F('jobsLevel'),
+    jobsLevel: jobsLevelOf(m, F('jobsLevel')), jl_lp1_off: F('jobsLevel'), jl_end_off: fieldEnd(u, 'jobsLevel'),
     crewJob: { next_off: fieldEnd(u, 'crewJob') },
   };
+  // job: the current profession, a reference to one of the unit's traits.
+  c.job_off = F('job'); c.job_end_off = fieldEnd(u, 'job');
+  const job = refAt(m, c.job_off);
+  c.job_uid = job.uid; c.job_obj = job.obj;
+  c.job = job.obj ? str(m, fieldOff(job.obj, 'kind')) : null;
   c.title_off = F('title'); c.title = str(m, c.title_off);
   c.personality_off = F('personality'); c.personality = str(m, c.personality_off);
   return c;

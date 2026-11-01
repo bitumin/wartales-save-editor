@@ -3,7 +3,7 @@
 
 import { el, option } from '../dom.js';
 import {
-  ALL_TREE_SKILLS, BASE_STATS, FACTION_PASSIVE_GROUPS, KNOWN_FLAGS_MASK, PERSONALITY_VALUES, RECRUITABLE_CLASSES, TITLES, titleText,
+  ALL_TREE_SKILLS, BASE_STATS, FACTION_PASSIVE_GROUPS, PROFESSION_LIST, KNOWN_FLAGS_MASK, PERSONALITY_VALUES, RECRUITABLE_CLASSES, TITLES, titleText,
   TRAIT_OPTIONS, UNIT_FLAG_BITS, UNIT_FLAG_NAMES, UNIT_RANK_NAMES, classBaseStat, className, classTree,
   isPassiveSkill, itemFixedLevel, itemName, itemOptionsFor, itemSubclassFor, itemQualityMax, itemsForSlot, personalityName,
   skillName, traitName,
@@ -329,14 +329,30 @@ export class UnitCard extends HTMLElement {
     const traits = new Map(post.traits.filter(t => t.kind === 'new').map(t => [t.trait_kind, t]));
     const jobs = new Map(post.jobsLevel.map(j => [j.job, j]));
     const names = new Set([...jobs.keys(), ...[...traits].filter(([, t]) => t.level > 0 || t.xp > 0).map(([n]) => n)]);
-    if (!names.size) return null;
-    return this.section('Professions', el('div', { class: 'grid g3' }, [...names].sort().map(n => {
+    // Current profession (st.Unit.job). Changing it keeps the old one's level
+    // and brings back the level remembered for the new one (1 if new).
+    const c = this.comp;
+    const job = trackedSelect([
+      c.job ? null : option('', '(none)'),
+      ...PROFESSION_LIST.map(id => option(id, traitName(id))),
+      c.job && !PROFESSION_LIST.includes(c.job) ? option(c.job, traitName(c.job)) : null,
+    ], c.job || '', { data: { role: 'job' } });
+    job.title = 'The unit\'s profession. Its level is kept when you switch; switching back restores it.';
+    const note = el('p', { class: 'hint', hidden: true });
+    job.addEventListener('change', () => {
+      const lv = jobs.get(job.value)?.level;
+      note.hidden = !job.value || job.value === job.dataset.orig;
+      note.textContent = `${traitName(job.value)} at level ${lv ?? 1}${lv == null ? ' (new)' : ' (remembered)'}`
+        + (c.job ? `; ${traitName(c.job)} keeps level ${traits.get(c.job)?.level ?? jobs.get(c.job)?.level ?? 0}.` : '.');
+    });
+    return this.section('Professions', el('div', { class: 'grid g3' }, field('Profession', job)), note,
+      names.size ? el('div', { class: 'grid g3' }, [...names].sort().map(n => {
       const t = traits.get(n), j = jobs.get(n);
       const cur = j?.level ?? t.level;
       const mixed = t && j && varintWidth(t.level) !== varintWidth(j.level);
       return field(traitName(n), intInput(cur, anyWidthRange(capped(cur, GAME.jobLevel, LIMITS.jobLevel)),
         { data: { role: 'prof', name: n }, disabled: mixed, title: `${n}: level 0–5` }));
-    })));
+    })) : null);
   }
 
   renderTraits() {
@@ -354,9 +370,8 @@ export class UnitCard extends HTMLElement {
   renderFlags() {
     const c = this.comp;
     if (c.flags_off == null) return null;
-    return el('details', { class: 'sub' },
-      el('summary', null, 'Unit flags ', el('span', { class: 'muted mono', text: `0x${(c.flags >>> 0).toString(16)}` })),
-      el('div', { class: 'flags' }, UNIT_FLAG_NAMES.map(name => {
+    return this.section('Unit flags',
+      el('div', { class: 'flags', title: `Raw value 0x${(c.flags >>> 0).toString(16)}` }, UNIT_FLAG_NAMES.map(name => {
         const bit = UNIT_FLAG_BITS[name];
         return el('label', { class: 'flag' },
           checkbox(!!(c.flags & (1 << bit)), { data: { role: 'flag', bit: String(bit) } }), ` ${name}`);
@@ -391,6 +406,7 @@ export class UnitCard extends HTMLElement {
     const set = (k, v) => { out[k] = v; any = true; };
 
     const cls = changedValue(q('class')[0]); if (cls) set('class', cls);
+    const jv = q('job')[0] && changedValue(q('job')[0]); if (jv) set('job', jv);
     const rank = changedValue(q('rank')[0]); if (rank !== undefined) set('rank', Number(rank));
     const pers = q('personality')[0]; const pv = pers && changedValue(pers); if (pv) set('personality', pv);
     const ti = q('title')[0]; const tv = ti && changedValue(ti); if (tv !== undefined) set('title', tv || null);

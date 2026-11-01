@@ -97,6 +97,7 @@ const STORY_TRAITS = ['ActivistSinger', 'AlazarLover', 'AnimalOwner', 'Apostat',
 const isTavernTrait = id => /^Tavern/.test(id) || id === 'Inkeeper';
 
 export const PROFESSION_TRAITS = new Set(PROFESSIONS);
+export const PROFESSION_LIST = [...PROFESSIONS].sort(byName(traitName));
 
 export const TRAIT_OPTIONS = (() => {
   const all = ALL_TRAITS.filter(id => !TRAIT_EXCLUDED.has(id) && !id.startsWith('Pers'));

@@ -15,13 +15,13 @@
 //                  skillAdd?: [], skillRemove?: [], equipKinds?: {slot: kind},
 //                  equip?: [{slot, field, val}], professions?: {name: level},
 //                  unequip?: [slot], equipAdd?: {slot: {kind, level, quality}},
-//                  flags?, personality?, title?, remove? }],
+//                  job?: profession id, flags?, personality?, title?, remove? }],
 //   inventory:    [{ inv, slot, name, qty?, level?, quality?, remove? }],   (slot = index in grid)
 //   inventoryAdd: [{ inv, kind, qty?, level?, quality? }],
 //   options:    { noScaling?: bool },          (game mode; mirrored in the save header)
 // }
 
-import { pack, unpack } from '../codec.js';
+import { pack, setVarint, unpack } from '../codec.js';
 import { RESOURCE_LABEL, UNIT_RANK_NAMES, itemSubclassFor } from '../catalog.js';
 import { buildModel } from './model.js';
 import {
@@ -29,7 +29,7 @@ import {
 } from './inventory.js';
 import { partyUnits, sumUpgrades } from './unit.js';
 import {
-  addTrait, baseClassOf, clearCompanionEquipment, equipNewItem, patchCompanionInt, patchCompanionRank,
+  addTrait, baseClassOf, rewriteJobTrait, setJobLevel, setJobRef, clearCompanionEquipment, equipNewItem, patchCompanionInt, patchCompanionRank,
   patchEquipmentInt, patchProfession, removeTrait, removeUnit, resetCompanionBuild, rewriteClass,
   rewriteEquipmentKind, setLearntSkills, setUnitFlags, setUnitPersonality, setUnitTitle, setUpgradeTotal,
   unequipItem,
@@ -169,6 +169,25 @@ export function applyEdits(srcBody, edits, srcHeader = null) {
       const s = U().slots.find(x => x.slot === slot && x.kind === 'new');
       if (!s) { err(`${P}.${slot}: no item equipped`); continue; }
       if (s[field] !== val) step(() => patchEquipmentInt(body, U().slots.find(x => x.slot === slot), field, val), `${P}.${slot}.${field}: ${s[field]} → ${val}`);
+    }
+    // Profession change: remember the old profession's level, then turn the
+    // job trait into the new one at the level remembered for it (1 if new).
+    // A unit without a profession gets a new trait and job points at it.
+    if (cp.job && cp.job !== U().job) {
+      const u = U(), old = u.job, level = u.post.jobsLevel.find(j => j.job === cp.job)?.level ?? 1;
+      if (u.post.traits.some(t => t.trait_kind === cp.job && t.uid !== u.job_uid)) err(`${P}: already has a ${cp.job} trait`);
+      else if (old) {
+        const oldLevel = u.post.traits.find(t => t.uid === u.job_uid)?.level;
+        if (oldLevel != null) step(() => setJobLevel(body, U(), old, oldLevel), `${P}: ${old} level ${oldLevel} remembered`);
+        step(() => setJobLevel(body, U(), cp.job, level), `${P}.jobsLevel.${cp.job}: ${level}`);
+        step(() => rewriteJobTrait(body, U(), cp.job, level), `${P}: profession ${old} → ${cp.job} (level ${level})`);
+      } else {
+        step(() => addTrait(body, U(), cp.job), r => `${P}: ${cp.job} trait added (uid ${r.uid})`);
+        step(() => setJobRef(body, U(), U().post.traits.find(t => t.trait_kind === cp.job).uid), `${P}: profession → ${cp.job}`);
+        step(() => setJobLevel(body, U(), cp.job, level), `${P}.jobsLevel.${cp.job}: ${level}`);
+        step(() => { const t = U().post.traits.find(x => x.trait_kind === cp.job); return setVarint(body, t.level_off, t.level, level); },
+          `${P}.${cp.job}: level ${level}`);
+      }
     }
     for (const [name, lv] of Object.entries(cp.professions || {})) {
       step(() => patchProfession(body, U(), name, lv), r => `${P}.${name}: ${r.old} → ${lv}`);
@@ -326,6 +345,7 @@ export async function packAndVerify(state, body, edits, placements = [], header 
     }
     const traits = new Map(rt.post.traits.filter(t => t.kind === 'new').map(t => [t.trait_kind, t]));
     const jobs = new Map(rt.post.jobsLevel.map(j => [j.job, j]));
+    if (cp.job) check(rt.job === cp.job, `${P}.profession: ${rt.job ?? 'none'}`, cp.job);
     for (const [name, lv] of Object.entries(cp.professions || {})) {
       const t = traits.get(name), j = jobs.get(name);
       check((!t || t.level === lv) && (!j || j.level === lv) && (t || j), `${P}.${name}: ${j?.level ?? t?.level ?? 'missing'}`, lv);
