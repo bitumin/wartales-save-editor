@@ -128,28 +128,28 @@ export class UnitCard extends HTMLElement {
     // kept; a tier without one gets its first unlocked skill.
     const tierOf = Object.fromEntries(HORSEMAN_TREE.flatMap(([row, skills]) => skills.map(([id]) => [id, row])));
     const pathOf = Object.fromEntries(HORSEMAN_TREE.flatMap(([, skills]) => skills.map(([id, , path]) => [id, path])));
+    const DLC_PATHS = ['DarkKnight', 'InsaneNoble'];           // need Knights of Fardensa; the rest ship with the free update
     const upgradable = new Set(HORSEMAN_TREE.flatMap(([, skills]) => skills.filter(([, up]) => up).map(([id]) => id)));
     const tree = el('div', { class: 'horse-tree' }, chipEditor({
       items: (h.unlocked || []).map(id => ({ id })),
       // one picker group per specialisation path (a column of the tree), then the final skill
       groups: [...new Set(HORSEMAN_TREE.flatMap(([, skills]) => skills.map(([, , path]) => path)))].map(path =>
-        [path ? `${className(path)} path` : 'Final skill', HORSEMAN_TREE.flatMap(([, skills]) => skills.filter(([, , p]) => p === path).map(([id]) => id))]),
+        [path ? `${className(path)}${DLC_PATHS.includes(path) ? ' (DLC)' : ''}` : 'Final skill', HORSEMAN_TREE.flatMap(([, skills]) => skills.filter(([, , p]) => p === path).map(([id]) => id))]),
       label: id => `${skillName(id)}${h.target === id ? ' ◎' : ''}`,
       hint: id => [tierOf[id] ? `Tier ${tierOf[id]}` : '', (h.active || []).includes(id) ? 'in use' : ''].filter(Boolean).join(' · '),
       title: id => [pathOf[id] ? `${className(pathOf[id])} path` : 'Final skill', `tier ${tierOf[id]}`, (h.active || []).includes(id) ? 'in use' : ''].filter(Boolean).join(' · '),
       role: 'horse-skill', placeholder: 'Unlock a horseman skill…', onChange: () => this.changed(),
       star: { on: id => (c.skillLevels[id] ?? 1) >= 2, allowed: id => upgradable.has(id), title: 'Upgraded (the skill\'s second goal)' },
     }));
-    const treeNote = el('p', { class: 'muted small', text: 'Each pill is an unlocked skill; ★ upgrades it. Goals are skipped. Skills are grouped by path (Hussar, Dragoon, Cuirassier…): a path is a column of the tree, and you pick which path\'s skill is in use per tier in-game. The Black Knight and Mad Noble paths need their story unlock. ◎ marks the goal in progress.' });
-    const treeOff = el('p', { class: 'muted small', text: 'Switch Horseman on to edit its skill tree.' });
-    const showTree = () => { tree.hidden = treeNote.hidden = !horse.value; treeOff.hidden = !!horse.value; };
+    const treeNote = el('p', { class: 'muted small', text: '★ upgraded · ◎ goal in progress' });
+    const showTree = () => { tree.hidden = treeNote.hidden = !horse.value; };
     showTree();
     horse.addEventListener('change', () => { showTree(); this.refreshSlotPickers(); });
     const panel = (name, ctrl, desc, ...body) => el('div', { class: 'subclass' },
-      el('label', { class: 'subclass-head' }, el('span', { class: 'subclass-name', text: name }), ctrl, el('span', { class: 'hint', text: desc })), body);
+      el('div', { class: 'subclass-head' }, el('span', { class: 'subclass-name', text: name }), ctrl, el('span', { class: 'hint', text: desc })), body);
     return this.section('Subclasses',
-      panel('Lycanthrope', wolf, 'Form the unit can turn into', el('div', { class: 'subclass-extra' }, el('span', { class: 'field-label', text: 'Injection' }), inject)),
-      panel('Horseman', horse, h.obj && horseBlock ? "Can't be removed while a goal is running" : 'Mounted class (Knights of Fardensa)', tree, treeNote, treeOff));
+      panel('Lycanthrope', el('span', { class: 'subclass-ctrls' }, wolf, inject), ''),
+      panel('Horseman', horse, h.obj && horseBlock ? 'goal running' : '', tree, treeNote));
   }
 
   renderProgress() {
