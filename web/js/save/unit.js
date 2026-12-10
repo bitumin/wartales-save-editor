@@ -45,10 +45,34 @@ function classDataOf(m, u) {
       const base = refAt(m, fieldOff(cd, 'base')).obj;
       if (!unit || !base) continue;
       const horse = fieldOff(cd, 'horseman') != null ? refAt(m, fieldOff(cd, 'horseman')).obj : null;
-      m.classData.set(unit, { kindHolder: base, progress: refAt(m, fieldOff(base, '_progress')).obj, horseman: horse });
+      m.classData.set(unit, { kindHolder: base, progress: refAt(m, fieldOff(base, '_progress')).obj, horseman: horse, classes: cd });
     }
   }
   return m.classData.get(u.uid) || { kindHolder: null, progress: null };
+}
+
+// The optional classes next to a unit's base class (st.unit.UnitClassesData):
+// lycanthrope form and horseman. Each is { off, end, kind, obj, canAdd } — the
+// field's byte range, the class it holds (null when absent) and whether this
+// save can take a new one (its schema must already be in the file).
+const SUBCLASS_SCHEMAS = {
+  werewolf: ['st.unit.UnitClassDataWerewolf'],
+  horseman: ['st.unit.UnitClassDataHorseman', 'st.unit.ClassProgressGoals'],
+};
+function subclassesOf(m, cd) {
+  const out = {};
+  for (const [name, schemas] of Object.entries(SUBCLASS_SCHEMAS)) {
+    const off = fieldOff(cd, name);
+    if (off == null) { out[name] = { off: null, end: null, kind: null, obj: null, canAdd: false }; continue; }
+    const r = refAt(m, off);
+    out[name] = {
+      off, end: fieldEnd(cd, name), obj: r.obj, isDef: !!r.def,
+      kind: r.obj ? str(m, fieldOff(r.obj, 'kind')) || '' : null,
+      kind_off: r.obj ? fieldOff(r.obj, 'kind') : null, kind_end_off: r.obj ? fieldEnd(r.obj, 'kind') : null,
+      canAdd: schemas.every(s => m.header.schemas.has(s)),
+    };
+  }
+  return out;
 }
 
 function item(m, slotName, start, end) {
@@ -126,11 +150,17 @@ function unitComp(m, u, rosterItem, idx) {
   c.name = str(m, F('name'));
   c.name_off = F('name');
   c.woman = m.body[F('woman')] === 1;
-  const { kindHolder, progress, horseman } = classDataOf(m, u);
+  const { kindHolder, progress, horseman, classes } = classDataOf(m, u);
   if (!kindHolder) throw new Error(`unit ${c.name} (#${u.uid}) has no class data`);
   c.kind_off = fieldOff(kindHolder, 'kind'); c.kind = str(m, c.kind_off) || ''; c.kind_end_off = fieldEnd(kindHolder, 'kind');
   // Mounted class (Knights of Fardensa), when the unit has one; shown, not edited.
   c.horseman = horseman ? { kind: str(m, fieldOff(horseman, 'kind')) || '' } : null;
+  c.sub = classes ? subclassesOf(m, classes) : null;
+  c.werewolf = !!c.sub?.werewolf.kind;
+  c.status_off = F('status');
+  c.statuses = c.status_off == null ? [] : refArray(m, c.status_off).items.map(it => ({
+    kind: it.obj ? str(m, fieldOff(it.obj, 'kind')) : null, start_off: it.start, next_off: it.end, isRef: !it.def,
+  }));
   c.flags_off = F('flags');
   let fe; [c.flags, fe] = readVarint(m.body, c.flags_off);
   c.flags_width = fe - c.flags_off;

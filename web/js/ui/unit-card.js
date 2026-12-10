@@ -4,14 +4,14 @@
 import { el, option } from '../dom.js';
 import {
   ALL_TREE_SKILLS, BASE_STATS, FACTION_PASSIVE_GROUPS, PROFESSION_LIST, KNOWN_FLAGS_MASK, PERSONALITY_VALUES, RECRUITABLE_CLASSES, TITLES, titleText,
-  TRAIT_OPTIONS, UNIT_FLAG_BITS, UNIT_FLAG_NAMES, UNIT_RANK_NAMES, classBaseStat, className, classTree,
+  TRAIT_OPTIONS, UNIT_FLAG_BITS, UNIT_FLAG_NAMES, UNIT_RANK_NAMES, LEGACY_RANK_COUNT, isAnimalClass, classBaseStat, className, classTree,
   isPassiveSkill, isTwoHanded, itemFixedLevel, itemName, itemOptionsFor, itemSubclassFor, itemQualityMax, itemsForSlot, personalityName,
   skillName, traitName,
 } from '../catalog.js';
 import { anyWidthRange, capped, GAME, LIMITS } from '../limits.js';
 import { varintWidth } from '../codec.js';
 import { sumUpgrades } from '../save/unit.js';
-import { UNIT_INT_FIELDS, slotBlocked, traitRemovalBlocker } from '../save/unit-edit.js';
+import { UNIT_INT_FIELDS, slotBlocked, subclassRemovalBlocker, traitRemovalBlocker } from '../save/unit-edit.js';
 import { chipEditor, pendingChips } from './chips.js';
 import { changedValue, checkbox, field, intInput, trackedSelect } from './fields.js';
 import { picker } from './picker.js';
@@ -82,10 +82,43 @@ export class UnitCard extends HTMLElement {
     title.title = 'Personal title. In-game it is earned through a counter, e.g. "the Pigs Bane" for 10 boars killed in one battle.';
     return el('div', { class: 'grid g4 identity' },
       el('label', { class: 'field span2' }, el('span', { class: 'field-label', text: 'Class' }), cls, note),
-      field('Rank', trackedSelect(UNIT_RANK_NAMES.map((n, i) => option(String(i), n)), String(c.rank), { data: { role: 'rank' } })),
+      field('Rank', trackedSelect(UNIT_RANK_NAMES.slice(0, c.rank_isString ? undefined : LEGACY_RANK_COUNT).map((n, i) => option(String(i), n)), String(c.rank), { data: { role: 'rank' } })),
       c.personality_off == null ? null : field('Personality', pers),
-      c.horseman ? field('Mounted class', el('span', { class: 'muted', text: className(c.horseman.kind), title: `${c.horseman.kind} — the unit's horseman class (not editable yet)` })) : null,
+      ...this.renderSubclasses(),
       el('label', { class: 'field span2' }, el('span', { class: 'field-label', text: 'Title' }), title));
+  }
+
+  // Subclasses held next to the base class (1.0.49836+): lycanthrope form and
+  // horseman. Animals can have neither.
+  renderSubclasses() {
+    const c = this.comp;
+    if (!c.sub || isAnimalClass(c.kind)) return [];
+    const w = c.sub.werewolf, h = c.sub.horseman;
+    const forms = ['Werewolf', 'WerewolfBear'];
+    const wolf = trackedSelect([
+      option('', 'No'),
+      ...forms.map(k => option(k, className(k))),
+      w.kind && !forms.includes(w.kind) ? option(w.kind, className(w.kind)) : null,
+    ], w.kind || '', { data: { role: 'werewolf' } });
+    const wolfBlock = subclassRemovalBlocker(c, 'werewolf');
+    wolf.disabled = w.kind ? false : !w.canAdd;
+    if (wolfBlock) wolf.querySelector('option[value=""]').disabled = true;
+    wolf.title = !w.kind && !w.canAdd ? 'This save holds no lycanthrope yet, so the editor has nothing to model the data on.'
+      : 'Lycanthrope form the unit can turn into. Sets the class data, the gene status (Gamma: Lycanthrope, Beta: Hypertrophied) and the Werewolf trait together.'
+        + (wolfBlock ? ` Can't be removed: ${wolfBlock}.` : '');
+    wolf.addEventListener('change', () => this.refreshSlotPickers());
+    const horseBlock = subclassRemovalBlocker(c, 'horseman');
+    const horse = trackedSelect([
+      option('', 'No'),
+      option('1', h.kind ? className(h.kind) : className('Horseman')),
+    ], h.obj ? '1' : '', { data: { role: 'horseman' } });
+    horse.disabled = h.obj ? !!horseBlock : !h.canAdd;
+    horse.title = h.obj
+      ? (horseBlock ? `Can't be removed: ${horseBlock}.` : `${h.kind} — removing it drops the class and its progress; a mounted weapon stays in its slot until you unequip it.`)
+      : h.canAdd ? 'Adds the Horseman class as the riding manual does: no skill unlocked yet and no mount. Assign a horse in-game; the mounted weapon slot then takes lances.'
+        : 'This save holds no horseman yet, so the editor has nothing to model the data on.';
+    horse.addEventListener('change', () => this.refreshSlotPickers());
+    return [field('Lycanthrope', wolf), field('Horseman', horse)];
   }
 
   renderProgress() {
@@ -209,11 +242,17 @@ export class UnitCard extends HTMLElement {
     return inp;
   }
 
+  // Animals wear a collar where people carry a backpack.
+  slotLabel(slot) { return slot === 'trinket0' && isAnimalClass(this.comp.kind) ? 'Collar' : SLOT_LABELS[slot]; }
+
   // The unit as the equipment pickers should see it: with the class picked
   // in this card, so weapon lists follow a pending class change.
   slotUnit() {
     const cls = this.querySelector('[data-role="class"]');
-    return { ...this.comp, kind: cls?.value || this.comp.kind, weapons: this.heldWeapons() };
+    const wolf = this.querySelector('[data-role="werewolf"]');
+    const horse = this.querySelector('[data-role="horseman"]');
+    const horseman = horse ? (horse.value ? this.comp.horseman || { kind: 'Horseman' } : null) : this.comp.horseman;
+    return { ...this.comp, kind: cls?.value || this.comp.kind, weapons: this.heldWeapons(), werewolf: wolf ? !!wolf.value : this.comp.werewolf, horseman };
   }
 
   // Item kinds the two weapon slots will hold once the pending edits on this
@@ -284,7 +323,7 @@ export class UnitCard extends HTMLElement {
       }
       this.changed();
     });
-    const row = el('tr', null, el('th', { text: SLOT_LABELS[s.slot], title: s.slot }), ...current, el('td', null, unequip));
+    const row = el('tr', null, el('th', { text: this.slotLabel(s.slot), title: s.slot }), ...current, el('td', null, unequip));
     row.dataset.slot = s.slot;
     // Unequipping turns the row into an empty slot with a picker for a
     // replacement; unticking × puts the current item back.
@@ -312,7 +351,7 @@ export class UnitCard extends HTMLElement {
   }
 
   emptySlotRow(s) {
-    const row = el('tr', { class: 'empty' }, el('th', { text: SLOT_LABELS[s.slot], title: s.slot }));
+    const row = el('tr', { class: 'empty' }, el('th', { text: this.slotLabel(s.slot), title: s.slot }));
     const options = () => s.kind === 'null' ? itemsForSlot(s.slot, this.slotUnit()) : null;
     const reset = () => {
       delete row.dataset.pending; delete row.dataset.addKind;
@@ -324,6 +363,9 @@ export class UnitCard extends HTMLElement {
       const twoHanded = s.slot === 'left' && this.heldWeapons().some(isTwoHanded);
       const why = twoHanded ? ['(empty — the two-handed weapon uses both hands)', 'A two-handed weapon fills the off-hand; equip a one-handed weapon first.'] : {
         secondaryWeapon: ['(empty — needs a “Second Weapon” skill)', 'The second weapon slot is unlocked by a class skill such as Second Weapon (sword); it then takes that weapon type.'],
+        trinket1: ['(empty — animals wear no belt)', null],
+        trinket2: ['(empty — animal companions only)', 'A second collar slot: animals open it in-game with the Traveler or Ferocious Beast skill.'],
+        trinket3: ['(empty — animal companions only)', 'A third collar slot: animals open it in-game with the Traveler or Battle Beast skill.'],
         horseWeapon: ['(empty — needs a horseman class)', 'The mounted weapon slot is used once the unit has a horseman class (Knights of Fardensa); it then takes that class\'s weapons (lances).'],
       }[s.slot] || ['(empty)', null];
       if (!options()) return [el('td', { colspan: 4, class: 'muted', text: why[0], title: why[1] })];
@@ -345,7 +387,7 @@ export class UnitCard extends HTMLElement {
     // (the off-hand closes when a two-handed weapon is picked): drop a pending
     // item the slot can no longer take, otherwise redraw the empty cell.
     row._refresh = () => {
-      if (s.slot !== 'left') return;
+      if (s.slot !== 'left' && s.slot !== 'horseWeapon') return;
       if (row.dataset.pending) { if (!options()) reset(); }
       else row.replaceChildren(row.firstChild, ...cells());
     };
@@ -437,6 +479,8 @@ export class UnitCard extends HTMLElement {
     const cls = changedValue(q('class')[0]); if (cls) set('class', cls);
     const jv = q('job')[0] && changedValue(q('job')[0]); if (jv) set('job', jv);
     const rank = changedValue(q('rank')[0]); if (rank !== undefined) set('rank', Number(rank));
+    const wolf = q('werewolf')[0]; const wv = wolf && changedValue(wolf); if (wv !== undefined && wv !== false) set('werewolf', wv);
+    const horse = q('horseman')[0]; const hv = horse && changedValue(horse); if (hv !== undefined && hv !== false) set('horseman', hv === '1');
     const pers = q('personality')[0]; const pv = pers && changedValue(pers); if (pv) set('personality', pv);
     const ti = q('title')[0]; const tv = ti && changedValue(ti); if (tv !== undefined) set('title', tv || null);
 

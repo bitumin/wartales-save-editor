@@ -127,6 +127,9 @@ for (const f of files) {
                  title: c.title ? null : TITLES[i % TITLES.length] };
     const have = new Set(c.post.traits.map(t => t.trait_kind));
     cp.traitAdd = [allTraits.find(t => !have.has(t) && !/^Tavern/.test(t))];
+    // Subclasses (1.0.49836+): a lycanthrope form and the horseman class.
+    if (c.sub?.werewolf.canAdd && !c.sub.werewolf.kind && !have.has('Werewolf') && cp.traitAdd[0] !== 'Werewolf') cp.werewolf = i ? 'WerewolfBear' : 'Werewolf';
+    if (c.sub?.horseman.canAdd && !c.sub.horseman.obj) cp.horseman = true;
     const removable = c.post.traits.find(t => t.kind === 'new' && t.isRef === false && t.level <= 0 && !t.hasEmbeddedUnit);
     if (removable) cp.traitRemove = [removable.trait_kind];
     const job = c.post.jobsLevel[0];

@@ -3,7 +3,7 @@
 // from the game's data files by tools/extract-gamedata.mjs.
 
 import {
-  ALL_CLASSES, ALL_TRAITS, ATTRIBUTE_DEFAULTS, CLASS_NAMES, CLASS_STATS, CLASS_WEAPONS, CLASS_TREES, ITEM_NAMES, ITEM_RARITY, ITEM_TYPES, ITEM_TYPE_PARENTS,
+  ALL_CLASSES, ALL_TRAITS, ANIMAL_CLASSES, ATTRIBUTE_DEFAULTS, CLASS_NAMES, CLASS_STATS, CLASS_WEAPONS, CLASS_TREES, ITEM_NAMES, ITEM_RARITY, ITEM_TYPES, ITEM_TYPE_PARENTS,
   SKILLS, TRAIT_NAMES, UP_VALUE_LEVEL_REF, ITEM_GEAR, ITEM_BONUSES, TYPE_BASE_BONUS, TWO_HANDED_TYPES, ATTRIBUTE_INFO,
   GEAR_SKILL_NAMES, ITEM_CONSTS, TALENT_GROUPS, TALENT_REQUIRES, VALOUR,
 } from './gamedata.js';
@@ -27,7 +27,10 @@ export const BASE_STAT_LABEL = Object.fromEntries(BASE_STATS);
 
 // st.Unit.rank: enum<st.UnitRank> (index + 1 on disk) before 1.0.49836, the
 // constructor's name as a string since.
-export const UNIT_RANK_NAMES = ['null', 'None', 'Lieutenant', 'Captain'];
+// Knight came with Knights of Fardensa; saves that store the rank as an enum
+// byte (before 1.0.49836) only know the first four.
+export const UNIT_RANK_NAMES = ['null', 'None', 'Lieutenant', 'Captain', 'Knight'];
+export const LEGACY_RANK_COUNT = 4;
 
 // Attribute names accepted inside st.Unit.upgrades (parser sanity check).
 export const KNOWN_ATTRS = new Set([
@@ -133,7 +136,7 @@ function itemFamily(type) {
   if (chain.includes('AnimalArmor')) return null;
   return FAMILY_ROOTS.find(r => chain.includes(r)) || null;
 }
-const EXACT_TYPE_SWAPS = new Set(['Shield', 'LeftHand', 'BeltAccessory', 'BackPackAccessory', 'AnimalAccessory', 'Trinket']);
+const EXACT_TYPE_SWAPS = new Set(['Shield', 'LeftHand', 'BeltAccessory', 'BackPackAccessory', 'AnimalAccessory', 'CollarAccessory', 'SaddleAccessory', 'Trinket']);
 const NPC_ONLY = /Beast|Skill|Spe\d/;
 
 const familyCache = new Map();
@@ -211,7 +214,7 @@ export function classBaseStat(kind, attr, level) {
 // across real saves): weapons → Weapon, body armour / shields / animal armour
 // → Armor, helmets → Helmet, and the types below → plain Item. Tools,
 // torches and other kinds whose layout carries extra state can't be created.
-const PLAIN_ITEM_TYPES = new Set(['Alcohol', 'AnimalAccessory', 'Antiquity', 'BackPackAccessory',
+const PLAIN_ITEM_TYPES = new Set(['Alcohol', 'AnimalAccessory', 'CollarAccessory', 'SaddleAccessory', 'Antiquity', 'BackPackAccessory',
   'BeltAccessory', 'Codex', 'Component', 'Consumable', 'CookedFish', 'CookedMeal', 'CookedMeat',
   'Dessert', 'DriedMeat', 'Event', 'Fish', 'Flowers', 'Food', 'FreshwaterFish', 'Fruits', 'LeftHand',
   'Luxuries', 'Map', 'Meat', 'Miscellaneous', 'Oil', 'Plants', 'Recipe', 'Remedy', 'SmallAntiquity',
@@ -322,7 +325,6 @@ export function maxValour(talents, leaders) {
 }
 
 // Item types each equipment slot accepts, for equipping into an empty slot.
-// trinket2/3 never appear filled in real saves, so they're left alone.
 const SLOT_TYPES = {
   weapon: t => typeChain(t).includes('Weapon'),
   secondaryWeapon: t => typeChain(t).includes('Weapon'),
@@ -330,9 +332,25 @@ const SLOT_TYPES = {
   left: t => typeChain(t).includes('LeftHand'),
   armor: t => itemFamily(t) === 'Armor',
   helmet: t => itemFamily(t) === 'Helmet',
-  trinket0: t => t === 'BackPackAccessory' || t === 'AnimalAccessory',
-  trinket1: t => t === 'BeltAccessory',
+  trinket0: t => t === 'BackPackAccessory' || t === 'CollarAccessory',
+  trinket1: t => t === 'BeltAccessory' || t === 'CollarAccessory',
+  trinket2: t => t === 'CollarAccessory',
+  trinket3: t => t === 'CollarAccessory',
 };
+const ACCESSORY_SLOTS = ['trinket0', 'trinket1', 'trinket2', 'trinket3'];
+const ANIMALS = new Set(ANIMAL_CLASSES);
+export const isAnimalClass = kind => ANIMALS.has(kind);
+// Accessory types a unit's slot takes, as st.unit.UnitClassData.getEquipSlots
+// lays them out. Animals wear collars in trinket0, trinket2 and trinket3 (the
+// last two open in-game with the Traveler / Ferocious Beast / Battle Beast
+// skills) and have no belt; people carry a backpack and a belt (a lycanthrope's
+// belt slot also takes collars) and have no other accessory slot.
+export function accessoryTypesFor(slot, unit) {
+  if (isAnimalClass(unit.kind)) return slot === 'trinket1' ? null : ['CollarAccessory'];
+  if (slot === 'trinket0') return ['BackPackAccessory'];
+  if (slot === 'trinket1') return unit.werewolf ? ['BeltAccessory', 'CollarAccessory'] : ['BeltAccessory'];
+  return null;
+}
 export const slotAcceptsNewItems = slot => slot in SLOT_TYPES;
 
 function groupedItems(filter) {
@@ -395,6 +413,13 @@ export function itemsForSlot(slot, unit = null) {
     const key = `left:${allowed.join('|')}`;
     // a shield is a left-hand item too; without shields only plain left-hand items remain
     if (!slotCache.has(key)) slotCache.set(key, groupedItems((id, t) => SLOT_TYPES.left(t) && (allowed.includes('Shield') || t !== 'Shield')));
+    return slotCache.get(key);
+  }
+  if (ACCESSORY_SLOTS.includes(slot) && unit) {
+    const allowed = accessoryTypesFor(slot, unit);
+    if (!allowed) return null;
+    const key = `acc:${allowed.join('|')}`;
+    if (!slotCache.has(key)) slotCache.set(key, groupedItems((id, t) => allowed.includes(t)));
     return slotCache.get(key);
   }
   if (!slotCache.has(slot)) slotCache.set(slot, groupedItems((id, t) => SLOT_TYPES[slot](t)));

@@ -20,9 +20,12 @@ Feature requests that weren't implemented yet because they can't be verified wit
 - Candidates: `overrideUnitClass` (saves before 1.0.49836 only — the field was removed; it's `null` on every prisoner seen so far and `''` on recruits, which may matter), or a flag such as `FixedClass` (bit 4) / `AllowInvertClass` (bit 12).
 - Next step, with in-game testing: on a prisoner, (1) clear `FixedClass`, (2) set `overrideUnitClass` from `null` to `''` like recruits, and see which one makes the new tree appear. Both are cheap to expose once confirmed.
 
-## Horseman class (Knights of Fardensa)
-- A mounted unit has `UnitClassesData.horseman` (`UnitClassDataHorseman`: `kind`, `mount`, `lastMount`, and a goal-based `ClassProgressGoals` with `unlockedSkills` / `activeSkills` / `selectedSkill` / `currentGoal`). The editor shows the mounted class and edits the `horseWeapon` slot, but doesn't change the horseman class or its skills: no sample save has a mounted party member yet.
-- Horses (`st.player.HorseManager`, war horse units and their armour / saddle / collar) aren't listed as party units.
+## Subclasses (Knights of Fardensa)
+- The editor toggles the Horseman class and the lycanthrope form (`UnitClassesData.horseman` / `.werewolf`), writing what `st.Unit.ensureHorseman` / `ensureWerewolfClass` create. Neither has been loaded back into the game yet — confirm in-game.
+- Horseman: only the base `Horseman` class is added (no skill unlocked, no goal, no mount). The specialisations (Hussard, Dragoon, Cuirassier, DarkKnight), the goal-based `ClassProgressGoals` (`unlockedSkills` / `activeSkills` / `selectedSkill` / `currentGoal`) and `mount` / `lastMount` are not editable.
+- Lycanthropy: curing in-game also drops werewolf skills, injections and the `WerewolfEasyTransform` trait; the editor only removes the class data, the gene status, `WerewolfTransformed` and the `Werewolf` trait.
+- The plagued class (`UnitClassesData.plagued`) is not handled.
+- Horses are not listed as party units.
 
 ## Smaller follow-ups
 - Extra equipment slots `trinket2` / `trinket3` are never filled in the sample saves, so which items they accept is unknown and the editor doesn't offer equipping them.

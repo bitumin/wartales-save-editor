@@ -31,7 +31,7 @@ import { partyUnits, sumUpgrades } from './unit.js';
 import {
   addTrait, baseClassOf, rewriteJobTrait, setJobLevel, setJobRef, clearCompanionEquipment, equipNewItem, patchCompanionInt, patchCompanionRank,
   patchEquipmentInt, patchProfession, removeTrait, removeUnit, resetCompanionBuild, rewriteClass,
-  rewriteEquipmentKind, setLearntSkills, setUnitFlags, setUnitPersonality, setUnitTitle, setUpgradeTotal,
+  rewriteEquipmentKind, addStatus, removeStatus, setHorsemanClass, setWerewolfClass, WEREWOLF_GENES, setLearntSkills, setUnitFlags, setUnitPersonality, setUnitTitle, setUpgradeTotal,
   unequipItem,
 } from './unit-edit.js';
 import {
@@ -154,6 +154,28 @@ export function applyEdits(srcBody, edits, srcHeader = null) {
     }
     for (const tn of cp.traitRemove || []) step(() => removeTrait(body, U(), tn), `${P}: trait ${tn} removed`);
     for (const tn of cp.traitAdd || []) step(() => addTrait(body, U(), tn), r => `${P}: trait ${tn} added (uid ${r.uid})`);
+    // Lycanthropy is three things in the save: the class data, the gene status
+    // the game derives the form from, and the Werewolf trait (which is what
+    // makes the unit count as a lycanthrope at all).
+    if (cp.werewolf !== undefined) {
+      const want = cp.werewolf || null, old = U().sub?.werewolf.kind ?? null;
+      const name = k => (k ? `${k} form` : 'none');
+      if (!U().sub) err(`${P}: this game version has no separate lycanthrope class`);
+      else if (want !== old && step(() => setWerewolfClass(body, U(), want), `${P}.lycanthropy: ${name(old)} → ${name(want)}`)) {
+        const gene = want && WEREWOLF_GENES[want];
+        const stale = k => (Object.values(WEREWOLF_GENES).includes(k) && k !== gene) || (!want && k === 'WerewolfTransformed');
+        for (const k of U().statuses.map(s => s.kind).filter(stale)) step(() => removeStatus(body, U(), k), `${P}: status ${k} removed`);
+        if (gene && !U().statuses.some(s => s.kind === gene)) step(() => addStatus(body, U(), gene), r => `${P}: status ${gene} added (uid ${r.uid})`);
+        const hasTrait = U().post.traits.some(t => t.trait_kind === 'Werewolf');
+        if (want && !hasTrait) step(() => addTrait(body, U(), 'Werewolf'), r => `${P}: trait Werewolf added (uid ${r.uid})`);
+        if (!want && hasTrait) step(() => removeTrait(body, U(), 'Werewolf'), `${P}: trait Werewolf removed`);
+      }
+    }
+    if (cp.horseman !== undefined) {
+      if (!U().sub) err(`${P}: this game version has no horseman class`);
+      else if (cp.horseman !== !!U().sub.horseman.obj)
+        step(() => setHorsemanClass(body, U(), cp.horseman), r => (cp.horseman ? `${P}: Horseman class added (uid ${r.uid})` : `${P}: horseman class removed`));
+    }
     if (cp.skillAdd?.length || cp.skillRemove?.length) {
       const drop = new Set(cp.skillRemove || []), have = U().learntSkills;
       const next = [...have.filter(s => !drop.has(s)), ...(cp.skillAdd || []).filter(s => !have.includes(s))];
@@ -331,6 +353,12 @@ export async function packAndVerify(state, body, edits, placements = [], header 
     if (cp.class != null) check(rt.kind === cp.class, `${P}.class: ${rt.kind}`, cp.class);
     if (cp.resetBuild) check(rt.usedAp === 0 && rt.usedUpg === 0, `${P}: build reset (used ${rt.usedAp}/${rt.usedUpg})`);
     for (const [f, v] of Object.entries(cp.ints || {})) check(rt[f] === v, `${P}.${f}: ${rt[f]}`, v);
+    if (cp.werewolf !== undefined && rt.sub) {
+      const want = cp.werewolf || null;
+      check((rt.sub.werewolf.kind ?? null) === want, `${P}.lycanthropy: ${rt.sub.werewolf.kind ?? 'none'}`, want ?? 'none');
+      if (want) check(rt.statuses.some(s => s.kind === WEREWOLF_GENES[want]) && rt.post.traits.some(t => t.trait_kind === 'Werewolf'), `${P}: lycanthrope gene and trait present`);
+    }
+    if (cp.horseman !== undefined && rt.sub) check(!!rt.sub.horseman.obj === cp.horseman, `${P}: horseman class ${rt.sub.horseman.obj ? `present (${rt.sub.horseman.kind})` : 'absent'}`);
     if (cp.rank != null) check(rt.rank === cp.rank, `${P}.rank: ${UNIT_RANK_NAMES[rt.rank]}`, UNIT_RANK_NAMES[cp.rank]);
     for (const [attr, total] of Object.entries(cp.stats || {})) {
       const got = sumUpgrades(rt, attr);

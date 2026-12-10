@@ -6,7 +6,7 @@
 import {
   clidBytes, concatBytes, encodeString, encodeVarint, readVarint, setVarint, spliceBytes,
 } from '../codec.js';
-import { BASE_CLASS, PERSONALITY_VALUES, UNIT_RANK_NAMES, itemSubclassFor, leftTypesFor } from '../catalog.js';
+import { BASE_CLASS, LEGACY_RANK_COUNT, PERSONALITY_VALUES, UNIT_RANK_NAMES, itemSubclassFor, leftTypesFor } from '../catalog.js';
 import { encodeNewItem, nextUid } from './inventory.js';
 import { LIMITS } from '../limits.js';
 import { fieldEnd, fieldOff, int, removalBlocker } from './model.js';
@@ -32,7 +32,8 @@ export function patchCompanionInt(body, comp, field, newVal) {
 }
 
 export function patchCompanionRank(body, comp, newRank) {
-  if (!inRange(newRank, [0, 3])) return { ok: false, reason: `${comp.name}.rank: ${newRank} out of range` };
+  const max = (comp.rank_isString ? UNIT_RANK_NAMES.length : LEGACY_RANK_COUNT) - 1;
+  if (!inRange(newRank, [0, max])) return { ok: false, reason: `${comp.name}.rank: ${newRank} out of range` };
   if (comp.rank_isString) {
     const name = newRank === 0 ? null : UNIT_RANK_NAMES[newRank];
     return { ok: true, body: spliceBytes(body, comp.rank_off, comp.rank_off + encodeString(comp.rank_raw).length, encodeString(name)) };
@@ -210,6 +211,89 @@ export function addTrait(body, comp, traitKind) {
   const blob = encodeTrait(uid, traitKind);
   body = spliceBytes(body, post.traits_end_off, post.traits_end_off, blob);
   return { body: setCount(body, post.traits_lp1_off, +1), uid, size: blob.length };
+}
+
+// =========================================================
+//  SUBCLASSES (lycanthrope form, horseman) AND STATUSES
+// =========================================================
+const WEREWOLF_CLID = '3f85';                                   // st.unit.UnitClassDataWerewolf
+const HORSEMAN_CLID = '2a7a';                                   // st.unit.UnitClassDataHorseman
+const PROGRESS_GOALS_CLID = 'd0d3';                             // st.unit.ClassProgressGoals
+// Lycanthrope form → the gene status the game derives it from
+// (st.Unit.ensureWerewolfClass reads the gene's refUnitClass).
+export const WEREWOLF_GENES = { Werewolf: 'WerewolfGeneGamma', WerewolfBear: 'WerewolfGeneBeta' };
+
+function subclassSlot(comp, name) {
+  const s = comp.sub?.[name];
+  if (!s || s.off == null) throw new Error(`${comp.name}: this save has no ${name} class data`);
+  return s;
+}
+
+// Why a unit's subclass can't be taken away, or null: its data must not hold
+// anything the rest of the save refers to (a mount, a running goal).
+export function subclassRemovalBlocker(comp, name) {
+  const s = comp.sub?.[name];
+  if (!s?.obj) return null;
+  if (!s.isDef) return null;                                    // a bare reference: nothing is dropped
+  return removalBlocker(comp.model, s.off, s.end) ? 'its data is referenced elsewhere in the save (a mount or a running goal)' : null;
+}
+
+function clearSubclass(body, comp, name) {
+  const s = subclassSlot(comp, name);
+  const why = subclassRemovalBlocker(comp, name);
+  if (why) throw new Error(`${comp.name}: can't remove the ${name} class — ${why}`);
+  return spliceBytes(body, s.off, s.end, new Uint8Array([0x00]));
+}
+
+// Set, change (kind) or remove (null) the unit's lycanthrope class data.
+export function setWerewolfClass(body, comp, kind) {
+  const s = subclassSlot(comp, 'werewolf');
+  if (kind == null) return { body: clearSubclass(body, comp, 'werewolf') };
+  if (!WEREWOLF_GENES[kind]) throw new Error(`${comp.name}: '${kind}' is not a lycanthrope form`);
+  if (s.obj) return { body: spliceBytes(body, s.kind_off, s.kind_end_off, encodeString(kind)) };
+  if (!s.canAdd) throw new Error(`${comp.name}: this save holds no lycanthrope to model the data on`);
+  const uid = nextUid(comp.model);
+  const blob = concatBytes([encodeVarint(uid), clidBytes(WEREWOLF_CLID), encodeVarint(comp.uid), encodeString(kind)]);
+  return { body: spliceBytes(body, s.off, s.end, blob), uid };
+}
+
+// Give the unit the Horseman class the way st.Unit.ensureHorseman does (no
+// skill unlocked, no goal, no mount), or take it away.
+export function setHorsemanClass(body, comp, on) {
+  const s = subclassSlot(comp, 'horseman');
+  if (!on) return { body: clearSubclass(body, comp, 'horseman') };
+  if (s.obj) throw new Error(`${comp.name}: already has a horseman class`);
+  if (!s.canAdd) throw new Error(`${comp.name}: this save holds no horseman to model the data on`);
+  const uid = nextUid(comp.model), progress = uid + 1;
+  const blob = concatBytes([
+    encodeVarint(uid), clidBytes(HORSEMAN_CLID), encodeVarint(comp.uid), encodeString('Horseman'),
+    encodeVarint(progress), clidBytes(PROGRESS_GOALS_CLID), encodeVarint(uid),
+    new Uint8Array([0x01, 0x01, 0x00, 0x00]),                  // unlockedSkills=[], activeSkills=[], selectedSkill=null, currentGoal=null
+    new Uint8Array([0x00, 0x00]),                              // mount=null, lastMount=null
+  ]);
+  return { body: spliceBytes(body, s.off, s.end, blob), uid };
+}
+
+// st.Status is final (no class id on the wire): unit, kind, count,
+// tempCount, sources, cancelCount.
+export function addStatus(body, comp, kind) {
+  if (comp.status_off == null) throw new Error(`${comp.name}: statuses not located`);
+  if (comp.statuses.some(s => s.kind === kind)) throw new Error(`${comp.name}: status '${kind}' already present`);
+  const uid = nextUid(comp.model);
+  const blob = concatBytes([encodeVarint(uid), encodeVarint(comp.uid), encodeString(kind), new Uint8Array([0x01, 0x00, 0x01, 0x01])]);
+  const [np1, first] = readVarint(body, comp.status_off);
+  if (np1 === 0) throw new Error(`${comp.name}: the status list is null`);
+  const end = comp.statuses.length ? comp.statuses[comp.statuses.length - 1].next_off : first;
+  body = spliceBytes(body, end, end, blob);
+  return { body: setCount(body, comp.status_off, +1), uid };
+}
+
+export function removeStatus(body, comp, kind) {
+  const s = comp.statuses.find(x => x.kind === kind);
+  if (!s) throw new Error(`${comp.name}: status '${kind}' not present`);
+  if (!s.isRef && removalBlocker(comp.model, s.start_off, s.next_off)) throw new Error(`${comp.name}: status '${kind}' is referenced elsewhere in the save`);
+  body = spliceBytes(body, s.start_off, s.next_off, new Uint8Array(0));
+  return { body: setCount(body, comp.status_off, -1) };
 }
 
 // Profession level lives in the trait's level and/or jobsLevel[name].

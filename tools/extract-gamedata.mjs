@@ -213,6 +213,8 @@ export const SKILLS = ${JSON.stringify(skills)};
 export const CLASS_TREES = ${JSON.stringify(classTrees)};
 // class id → weapon types it can wield.
 export const CLASS_WEAPONS = ${JSON.stringify(classWeapons)};
+// Classes the game treats as animals (unitClass.props.isAnimal): they use the collar slots.
+export const ANIMAL_CLASSES = ${JSON.stringify(sheet('unitClass').filter(l => l.props?.isAnimal).map(l => l.id))};
 // class id → { attribute: [value at level 1, value at UP_VALUE_LEVEL_REF?, apBonus?] }.
 export const CLASS_STATS = ${JSON.stringify(classStats)};
 // attribute id → default value, for attributes a class doesn't list.
