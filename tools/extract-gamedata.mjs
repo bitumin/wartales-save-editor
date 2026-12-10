@@ -213,6 +213,18 @@ export const SKILLS = ${JSON.stringify(skills)};
 export const CLASS_TREES = ${JSON.stringify(classTrees)};
 // class id → weapon types it can wield.
 export const CLASS_WEAPONS = ${JSON.stringify(classWeapons)};
+// The horseman skill tree: every class skill unlocked through a HorsemanSkilltree
+// goal, by row (minLevel). [row, [[skill, upgradable], …]]; a skill is
+// upgradable when it has a second-level goal.
+export const HORSEMAN_TREE = ${JSON.stringify((() => {
+  const rows = new Map();
+  for (const c of sheet('unitClass')) for (const s of c.baseSkills || []) {
+    if (!(s.goals || []).some(g => /^HorsemanSkilltree/.test(g.goal))) continue;
+    if (!rows.has(s.minLevel)) rows.set(s.minLevel, []);
+    rows.get(s.minLevel).push([s.skill, s.goals.some(g => g.lvl === 2)]);
+  }
+  return [...rows].sort(([a], [b]) => a - b);
+})())};
 // Classes the game treats as animals (unitClass.props.isAnimal): they use the collar slots.
 export const ANIMAL_CLASSES = ${JSON.stringify(sheet('unitClass').filter(l => l.props?.isAnimal).map(l => l.id))};
 // class id → { attribute: [value at level 1, value at UP_VALUE_LEVEL_REF?, apBonus?] }.

@@ -31,7 +31,7 @@ import { partyUnits, sumUpgrades } from './unit.js';
 import {
   addTrait, baseClassOf, rewriteJobTrait, setJobLevel, setJobRef, clearCompanionEquipment, equipNewItem, patchCompanionInt, patchCompanionRank,
   patchEquipmentInt, patchProfession, removeTrait, removeUnit, resetCompanionBuild, rewriteClass,
-  rewriteEquipmentKind, addStatus, removeStatus, setHorsemanClass, setWerewolfClass, WEREWOLF_GENES, setLearntSkills, setUnitFlags, setUnitPersonality, setUnitTitle, setUpgradeTotal,
+  rewriteEquipmentKind, addStatus, removeStatus, setHorsemanClass, setHorsemanSkills, setSkillLevel, setWerewolfClass, WEREWOLF_GENES, setLearntSkills, setUnitFlags, setUnitPersonality, setUnitTitle, setUpgradeTotal,
   unequipItem,
 } from './unit-edit.js';
 import {
@@ -175,6 +175,23 @@ export function applyEdits(srcBody, edits, srcHeader = null) {
       if (!U().sub) err(`${P}: this game version has no horseman class`);
       else if (cp.horseman !== !!U().sub.horseman.obj)
         step(() => setHorsemanClass(body, U(), cp.horseman), r => (cp.horseman ? `${P}: Horseman class added (uid ${r.uid})` : `${P}: horseman class removed`));
+    }
+    // Horseman tree: { skill: 0 locked | 1 unlocked | 2 upgraded } and the active skills.
+    if (cp.horsemanSkills) {
+      const h = U().sub?.horseman;
+      if (!h?.obj) err(`${P}: horseman skills need the horseman class`);
+      else {
+        const { levels, active } = cp.horsemanSkills;
+        const unlocked = [...h.unlocked.filter(s => levels[s] !== 0), ...Object.keys(levels).filter(s => levels[s] > 0 && !h.unlocked.includes(s))];
+        const act = active.filter(s => unlocked.includes(s));
+        const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+        if (!same(unlocked, h.unlocked) || !same(act, h.active))
+          step(() => setHorsemanSkills(body, U(), unlocked, act), `${P}: horseman skills unlocked [${unlocked.join(', ') || 'none'}], active [${act.join(', ') || 'none'}]`);
+        for (const [s, lv] of Object.entries(levels)) {
+          const want = lv === 2 ? 2 : 1, old = U().skillLevels[s] ?? 1;
+          if (old !== want) step(() => setSkillLevel(body, U(), s, want), `${P}: ${s} level ${old} → ${want}`);
+        }
+      }
     }
     if (cp.skillAdd?.length || cp.skillRemove?.length) {
       const drop = new Set(cp.skillRemove || []), have = U().learntSkills;
@@ -359,6 +376,15 @@ export async function packAndVerify(state, body, edits, placements = [], header 
       if (want) check(rt.statuses.some(s => s.kind === WEREWOLF_GENES[want]) && rt.post.traits.some(t => t.trait_kind === 'Werewolf'), `${P}: lycanthrope gene and trait present`);
     }
     if (cp.horseman !== undefined && rt.sub) check(!!rt.sub.horseman.obj === cp.horseman, `${P}: horseman class ${rt.sub.horseman.obj ? `present (${rt.sub.horseman.kind})` : 'absent'}`);
+    if (cp.horsemanSkills && rt.sub?.horseman.obj) {
+      const h = rt.sub.horseman, { levels, active } = cp.horsemanSkills;
+      for (const [s, lv] of Object.entries(levels)) {
+        const got = !h.unlocked.includes(s) ? 0 : (rt.skillLevels[s] ?? 1) >= 2 ? 2 : 1;
+        check(got === lv, `${P}: horseman skill ${s} ${['locked', 'unlocked', 'upgraded'][got]}`, ['locked', 'unlocked', 'upgraded'][lv]);
+      }
+      const want = active.filter(s => levels[s] !== 0);
+      check(want.every(s => h.active.includes(s)) && h.active.every(s => h.unlocked.includes(s)), `${P}: active horseman skills [${h.active.join(', ') || 'none'}]`);
+    }
     if (cp.rank != null) check(rt.rank === cp.rank, `${P}.rank: ${UNIT_RANK_NAMES[rt.rank]}`, UNIT_RANK_NAMES[cp.rank]);
     for (const [attr, total] of Object.entries(cp.stats || {})) {
       const got = sumUpgrades(rt, attr);

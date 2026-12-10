@@ -274,6 +274,32 @@ export function setHorsemanClass(body, comp, on) {
   return { body: spliceBytes(body, s.off, s.end, blob), uid };
 }
 
+const encodeStrings = list => concatBytes([encodeVarint(list.length + 1), ...list.map(encodeString)]);
+
+// Set which horseman skills are unlocked and which is in use per tree row —
+// what st.unit.ClassProgressGoals.onGoalComplete records. A goal in progress
+// is left alone.
+export function setHorsemanSkills(body, comp, unlocked, active) {
+  const h = subclassSlot(comp, 'horseman');
+  if (!h.obj || h.unlocked_off == null) throw new Error(`${comp.name}: no horseman class`);
+  for (const s of [...unlocked, ...active]) if (!looksLikeSkill(s)) throw new Error(`${comp.name}: '${s}' is not a skill id`);
+  const stray = active.find(s => !unlocked.includes(s));
+  if (stray) throw new Error(`${comp.name}: horseman skill ${stray} can't be active without being unlocked`);
+  body = spliceBytes(body, h.active_off, h.active_end_off, encodeStrings(active));      // later field first
+  return spliceBytes(body, h.unlocked_off, h.unlocked_end_off, encodeStrings(unlocked));
+}
+
+// A skill's level in Unit.skillLevels: 1 is the default (no entry), 2 an upgraded skill.
+export function setSkillLevel(body, comp, skill, level) {
+  if (comp.skillLevels_off == null) throw new Error(`${comp.name}: skill levels not located`);
+  if (!looksLikeSkill(skill) || !inRange(level, [1, 9])) throw new Error(`${comp.name}: bad skill level ${skill}=${level}`);
+  const map = { ...comp.skillLevels };
+  if (level === 1) delete map[skill]; else map[skill] = level;
+  const entries = Object.entries(map);
+  const blob = concatBytes([encodeVarint(entries.length + 1), ...entries.flatMap(([k, v]) => [encodeString(k), encodeVarint(v)])]);
+  return spliceBytes(body, comp.skillLevels_off, comp.skillLevels_end_off, blob);
+}
+
 // st.Status is final (no class id on the wire): unit, kind, count,
 // tempCount, sources, cancelCount.
 export function addStatus(body, comp, kind) {

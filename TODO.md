@@ -22,7 +22,7 @@ Feature requests that weren't implemented yet because they can't be verified wit
 
 ## Subclasses (Knights of Fardensa)
 - The editor toggles the Horseman class and the lycanthrope form (`UnitClassesData.horseman` / `.werewolf`), writing what `st.Unit.ensureHorseman` / `ensureWerewolfClass` create. Neither has been loaded back into the game yet — confirm in-game.
-- Horseman: only the base `Horseman` class is added (no skill unlocked, no goal, no mount). The specialisations (Hussard, Dragoon, Cuirassier, DarkKnight), the goal-based `ClassProgressGoals` (`unlockedSkills` / `activeSkills` / `selectedSkill` / `currentGoal`) and `mount` / `lastMount` are not editable.
+- Horseman: party members stay `Horseman`; the tier-1 classes (Hussard, Dragoon, Cuirassier, DarkKnight, InsaneNoble) only contribute rows to its tree. The editor sets `unlockedSkills` / `activeSkills` and the upgrade level (`Unit.skillLevels[skill] = 2`), as `ClassProgressGoals.onGoalComplete` does. A running goal (`selectedSkill` / `currentGoal`) is left untouched, and `mount` / `lastMount` are not editable. Upgrades and a mounted unit are still unconfirmed against a real save.
 - Lycanthropy: curing in-game also drops werewolf skills, injections and the `WerewolfEasyTransform` trait; the editor only removes the class data, the gene status, `WerewolfTransformed` and the `Werewolf` trait.
 - The plagued class (`UnitClassesData.plagued`) is not handled.
 - Horses are not listed as party units.

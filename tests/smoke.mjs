@@ -130,6 +130,7 @@ for (const f of files) {
     // Subclasses (1.0.49836+): a lycanthrope form and the horseman class.
     if (c.sub?.werewolf.canAdd && !c.sub.werewolf.kind && !have.has('Werewolf') && cp.traitAdd[0] !== 'Werewolf') cp.werewolf = i ? 'WerewolfBear' : 'Werewolf';
     if (c.sub?.horseman.canAdd && !c.sub.horseman.obj) cp.horseman = true;
+    if (cp.horseman || c.sub?.horseman.obj) cp.horsemanSkills = { levels: { CrucialPrep: 2, SteelBulwark: 1, PreciseMomentum: 1, SupremeKnight: 0 }, active: ['CrucialPrep', 'PreciseMomentum'] };
     const removable = c.post.traits.find(t => t.kind === 'new' && t.isRef === false && t.level <= 0 && !t.hasEmbeddedUnit);
     if (removable) cp.traitRemove = [removable.trait_kind];
     const job = c.post.jobsLevel[0];

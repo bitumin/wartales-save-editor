@@ -4,7 +4,7 @@
 import { el, option } from '../dom.js';
 import {
   ALL_TREE_SKILLS, BASE_STATS, FACTION_PASSIVE_GROUPS, PROFESSION_LIST, KNOWN_FLAGS_MASK, PERSONALITY_VALUES, RECRUITABLE_CLASSES, TITLES, titleText,
-  TRAIT_OPTIONS, UNIT_FLAG_BITS, UNIT_FLAG_NAMES, UNIT_RANK_NAMES, LEGACY_RANK_COUNT, isAnimalClass, classBaseStat, className, classTree,
+  TRAIT_OPTIONS, HORSEMAN_TREE, UNIT_FLAG_BITS, UNIT_FLAG_NAMES, UNIT_RANK_NAMES, LEGACY_RANK_COUNT, isAnimalClass, classBaseStat, className, classTree,
   isPassiveSkill, isTwoHanded, itemFixedLevel, itemName, itemOptionsFor, itemSubclassFor, itemQualityMax, itemsForSlot, personalityName,
   skillName, traitName,
 } from '../catalog.js';
@@ -48,7 +48,7 @@ export class UnitCard extends HTMLElement {
       c.where === 'tavern' ? el('span', { class: 'tag', text: 'tavern', title: 'Works in the tavern' }) : null,
       el('span', { class: 'badge edits', hidden: true }));
     details.append(summary, el('div', { class: 'unit-body' },
-      el('div', { class: 'unit-col' }, this.renderIdentity(), this.renderProgress(), this.renderStats(), this.renderSkills()),
+      el('div', { class: 'unit-col' }, this.renderIdentity(), this.renderProgress(), this.renderSubclasses(), this.renderStats(), this.renderSkills()),
       el('div', { class: 'unit-col' }, this.renderEquipment(), this.renderProfessions(), this.renderTraits()),
       el('div', { class: 'unit-foot' }, this.renderFlags(), this.renderActions())));
     this.append(details);
@@ -84,7 +84,6 @@ export class UnitCard extends HTMLElement {
       el('label', { class: 'field span2' }, el('span', { class: 'field-label', text: 'Class' }), cls, note),
       field('Rank', trackedSelect(UNIT_RANK_NAMES.slice(0, c.rank_isString ? undefined : LEGACY_RANK_COUNT).map((n, i) => option(String(i), n)), String(c.rank), { data: { role: 'rank' } })),
       c.personality_off == null ? null : field('Personality', pers),
-      ...this.renderSubclasses(),
       el('label', { class: 'field span2' }, el('span', { class: 'field-label', text: 'Title' }), title));
   }
 
@@ -92,7 +91,7 @@ export class UnitCard extends HTMLElement {
   // horseman. Animals can have neither.
   renderSubclasses() {
     const c = this.comp;
-    if (!c.sub || isAnimalClass(c.kind)) return [];
+    if (!c.sub || isAnimalClass(c.kind)) return null;
     const w = c.sub.werewolf, h = c.sub.horseman;
     const forms = ['Werewolf', 'WerewolfBear'];
     const wolf = trackedSelect([
@@ -117,8 +116,30 @@ export class UnitCard extends HTMLElement {
       ? (horseBlock ? `Can't be removed: ${horseBlock}.` : `${h.kind} — removing it drops the class and its progress; a mounted weapon stays in its slot until you unequip it.`)
       : h.canAdd ? 'Adds the Horseman class as the riding manual does: no skill unlocked yet and no mount. Assign a horse in-game; the mounted weapon slot then takes lances.'
         : 'This save holds no horseman yet, so the editor has nothing to model the data on.';
-    horse.addEventListener('change', () => this.refreshSlotPickers());
-    return [field('Lycanthrope', wolf), field('Horseman', horse)];
+    // Horseman tree: one control per skill. Goals are skipped — a skill set
+    // here is simply unlocked, as if its goal had been completed.
+    const STATES = [['0', 'Locked'], ['1', 'Unlocked'], ['1a', 'In use'], ['2', 'Upgraded'], ['2a', 'Upgraded · in use']];
+    const stateOf = id => {
+      if (!h.unlocked?.includes(id)) return '0';
+      return `${(c.skillLevels[id] ?? 1) >= 2 ? 2 : 1}${h.active.includes(id) ? 'a' : ''}`;
+    };
+    const tree = el('div', { class: 'horse-tree' }, HORSEMAN_TREE.map(([row, skills]) =>
+      el('div', { class: 'grid g5', data: { horseRow: String(row) } }, skills.map(([id, upgradable]) => {
+        const sel = trackedSelect(STATES.filter(([v]) => upgradable || v[0] !== '2').map(([v, t]) => option(v, t)), stateOf(id),
+          { data: { role: 'horse-skill', skill: id } });
+        sel.title = `${id} — row ${row} of the horseman tree${h.target === id ? ' (goal in progress in-game)' : ''}`;
+        // one skill in use per row
+        sel.addEventListener('change', () => {
+          if (!sel.value.endsWith('a')) return;
+          for (const o of sel.closest('[data-horse-row]').querySelectorAll('select')) if (o !== sel && o.value.endsWith('a')) o.value = o.value[0];
+        });
+        return field(`${skillName(id)}${h.target === id ? ' ◎' : ''}`, sel);
+      }))));
+    const treeNote = el('p', { class: 'muted small', text: 'Horseman skills, one row per tier; one skill is in use per row. In-game a row opens once the row above has an unlocked skill. ◎ marks the goal currently in progress.' });
+    const showTree = () => { tree.hidden = treeNote.hidden = !horse.value; };
+    showTree();
+    horse.addEventListener('change', () => { showTree(); this.refreshSlotPickers(); });
+    return this.section('Subclasses', el('div', { class: 'grid g4' }, field('Lycanthrope', wolf), field('Horseman', horse)), tree, treeNote);
   }
 
   renderProgress() {
@@ -481,6 +502,11 @@ export class UnitCard extends HTMLElement {
     const rank = changedValue(q('rank')[0]); if (rank !== undefined) set('rank', Number(rank));
     const wolf = q('werewolf')[0]; const wv = wolf && changedValue(wolf); if (wv !== undefined && wv !== false) set('werewolf', wv);
     const horse = q('horseman')[0]; const hv = horse && changedValue(horse); if (hv !== undefined && hv !== false) set('horseman', hv === '1');
+    const hs = q('horse-skill');
+    if (horse?.value && hs.some(s => changedValue(s) !== undefined)) set('horsemanSkills', {
+      levels: Object.fromEntries(hs.map(s => [s.dataset.skill, Number(s.value[0])])),
+      active: hs.filter(s => s.value.endsWith('a')).map(s => s.dataset.skill),
+    });
     const pers = q('personality')[0]; const pv = pers && changedValue(pers); if (pv) set('personality', pv);
     const ti = q('title')[0]; const tv = ti && changedValue(ti); if (tv !== undefined) set('title', tv || null);
 

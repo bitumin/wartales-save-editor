@@ -71,6 +71,14 @@ function subclassesOf(m, cd) {
       kind_off: r.obj ? fieldOff(r.obj, 'kind') : null, kind_end_off: r.obj ? fieldEnd(r.obj, 'kind') : null,
       canAdd: schemas.every(s => m.header.schemas.has(s)),
     };
+    // Horseman progress (st.unit.ClassProgressGoals): the skills unlocked by
+    // completed goals, the one in use per tree row, and the goal in progress.
+    const p = name === 'horseman' && r.obj ? refAt(m, fieldOff(r.obj, '_progress')).obj : null;
+    if (p) Object.assign(out[name], {
+      unlocked: stringsOf(m, fieldOff(p, 'unlockedSkills')), unlocked_off: fieldOff(p, 'unlockedSkills'), unlocked_end_off: fieldEnd(p, 'unlockedSkills'),
+      active: stringsOf(m, fieldOff(p, 'activeSkills')), active_off: fieldOff(p, 'activeSkills'), active_end_off: fieldEnd(p, 'activeSkills'),
+      target: str(m, fieldOff(p, 'selectedSkill')) || null,
+    });
   }
   return out;
 }
@@ -137,6 +145,17 @@ function upgradesOf(m, off) {
   return out;
 }
 
+function skillLevelsOf(m, off) {
+  let [n, p] = readVarint(m.body, off);
+  const out = {};
+  for (let i = 0; i < n - 1; i++) {
+    const rs = tryReadString(m.body, p); p = rs[1];
+    let v; [v, p] = readVarint(m.body, p);
+    out[rs[0]] = v;
+  }
+  return out;
+}
+
 function stringsOf(m, off) {
   let [n, p] = readVarint(m.body, off);
   const out = [];
@@ -157,6 +176,9 @@ function unitComp(m, u, rosterItem, idx) {
   c.horseman = horseman ? { kind: str(m, fieldOff(horseman, 'kind')) || '' } : null;
   c.sub = classes ? subclassesOf(m, classes) : null;
   c.werewolf = !!c.sub?.werewolf.kind;
+  // skillLevels: skill → level, only for upgraded skills (a skill is level 1 otherwise).
+  c.skillLevels_off = F('skillLevels') ?? null; c.skillLevels_end_off = fieldEnd(u, 'skillLevels');
+  c.skillLevels = c.skillLevels_off == null ? {} : skillLevelsOf(m, c.skillLevels_off);
   c.status_off = F('status');
   c.statuses = c.status_off == null ? [] : refArray(m, c.status_off).items.map(it => ({
     kind: it.obj ? str(m, fieldOff(it.obj, 'kind')) : null, start_off: it.start, next_off: it.end, isRef: !it.def,
