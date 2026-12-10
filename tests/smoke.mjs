@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { unpack } from '../web/js/codec.js';
 import {
-  ALL_TREE_SKILLS, BASE_STATS, PROFESSION_LIST, TALENT_GROUPS, classBaseStat, itemStats, FACTION_PASSIVE_GROUPS, PERSONALITY_VALUES, TRAIT_OPTIONS, UNIT_FLAG_BITS, addableItems, itemOptionsFor, itemsForSlot,
+  ALL_TREE_SKILLS, BASE_STATS, EQUIPMENT_SLOT_NAMES, PROFESSION_LIST, TALENT_GROUPS, classBaseStat, itemStats, FACTION_PASSIVE_GROUPS, PERSONALITY_VALUES, TRAIT_OPTIONS, UNIT_FLAG_BITS, addableItems, itemOptionsFor, itemsForSlot,
 } from '../web/js/catalog.js';
 import { CLASS_STATS, ITEM_GEAR, UP_VALUE_LEVEL_REF } from '../web/js/gamedata.js';
 import { buildModel } from '../web/js/save/model.js';
@@ -79,6 +79,11 @@ for (const f of files) {
   } catch (e) { console.log(`✗ ${f}: ${e.message}`); failed++; continue; }
   const body = state.body;
   const comps = partyUnits(m);
+  // Every equipment slot the save's st.Unit has must be read (the list grew
+  // to 10 with horseWeapon in 1.0.49836).
+  const slotFields = m.header.schemas.get('st.Unit').fields.filter(x => EQUIPMENT_SLOT_NAMES.includes(x.name)).length;
+  const short = comps.find(c => c.slots.length !== slotFields || c.slots.length < 9);
+  if (short) { console.log(`✗ ${f}: ${short.name} has ${short.slots.length} of ${slotFields} equipment slots`); failed++; continue; }
   const res = findResources(m);
   const invs = findInventories(m);
   const wanted = findWanted(m), prog = findProgress(m);

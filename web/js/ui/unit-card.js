@@ -162,7 +162,7 @@ export class UnitCard extends HTMLElement {
 
   renderEquipment() {
     const c = this.comp;
-    if (c.slots.length !== 9) return el('p', { class: 'warn', text: 'Equipment could not be located for this unit.' });
+    if (!c.slots.length) return el('p', { class: 'warn', text: 'Equipment could not be located for this unit.' });
     const rows = c.slots.map(s => s.kind === 'new' ? this.filledSlotRow(s) : this.emptySlotRow(s));
     const bulk = f => {
       const inp = el('input', { type: 'number', min: 0, step: 1, placeholder: 'all', 'aria-label': `set every item's ${f}` });
@@ -304,9 +304,11 @@ export class UnitCard extends HTMLElement {
       this.changed();
     };
     const cells = () => {
-      if (!options()) return [el('td', { colspan: 4, class: 'muted',
-        text: s.slot === 'secondaryWeapon' ? '(empty — needs a “Second Weapon” skill)' : '(empty)',
-        title: s.slot === 'secondaryWeapon' ? 'The second weapon slot is unlocked by a class skill such as Second Weapon (sword); it then takes that weapon type.' : null })];
+      const why = {
+        secondaryWeapon: ['(empty — needs a “Second Weapon” skill)', 'The second weapon slot is unlocked by a class skill such as Second Weapon (sword); it then takes that weapon type.'],
+        horseWeapon: ['(empty — needs a horseman class)', 'The mounted weapon slot is used once the unit has a horseman class (Knights of Fardensa); it then takes that class\'s weapons (lances).'],
+      }[s.slot] || ['(empty)', null];
+      if (!options()) return [el('td', { colspan: 4, class: 'muted', text: why[0], title: why[1] })];
       const add = this.slotPicker({ action: true, placeholder: '+ Equip…', label: `Equip ${SLOT_LABELS[s.slot]}` }, options);
       add.addEventListener('pick', e => {
         const kind = e.detail.id;
