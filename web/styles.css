@@ -361,3 +361,6 @@ table.inv tbody tr:hover { background: rgba(201,165,92,.04); }
 .chip-star[aria-pressed="true"] { color: var(--warn); opacity: 1; }
 .subclass-ctrls { display: flex; gap: 8px; flex-wrap: wrap; }
 .chip.goal { border-style: dashed; }
+.subclass.stacked + .subclass.stacked { margin-top: 12px; }
+.subclass.stacked .subclass-name { margin-bottom: 6px; }
+.subclass.stacked select { width: 220px; }

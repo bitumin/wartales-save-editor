@@ -167,12 +167,13 @@ export class UnitCard extends HTMLElement {
     const showTree = () => { tree.hidden = treeNote.hidden = !horse.value; };
     showTree();
     horse.addEventListener('change', () => { showTree(); this.refreshSlotPickers(); });
-    const panel = (name, ctrl, desc, ...body) => el('div', { class: 'subclass' },
-      el('div', { class: 'subclass-head' }, el('span', { class: 'subclass-name', text: name }), ctrl, el('span', { class: 'hint', text: desc })), body);
+    // Each subclass is a small subsection: its title, the selector(s) under it, then anything of its own.
+    const stacked = (name, ctrl, extra, ...body) => el('div', { class: 'subclass stacked' },
+      el('div', { class: 'subclass-name', text: name }), el('div', { class: 'subclass-ctrls' }, ctrl, extra), body);
     return this.section('Subclasses',
-      panel('Lycanthrope', el('span', { class: 'subclass-ctrls' }, wolf, inject), ''),
-      plague ? panel('Plagued', plague, '') : null,
-      panel('Horseman', horse, '', tree, treeNote));
+      stacked('Lycanthrope', wolf, inject),
+      plague ? stacked('Plagued', plague) : null,
+      stacked('Horseman', horse, null, tree, treeNote));
   }
 
   renderProgress() {
