@@ -197,7 +197,9 @@ export function applyEdits(srcBody, edits, srcHeader = null) {
       if (cp.resetBuild && cp.class != null && U().slots.find(x => x.slot === slot)?.kind === 'null') continue;
       step(() => unequipItem(body, U(), slot), `${P}.${slot}: unequipped`);
     }
-    for (const [slot, it] of Object.entries(cp.equipAdd || {}))
+    // Weapons first: whether the off-hand can take an item depends on them.
+    const isWeaponSlot = slot => (slot === 'weapon' || slot === 'secondaryWeapon' ? 0 : 1);
+    for (const [slot, it] of Object.entries(cp.equipAdd || {}).sort(([a], [b]) => isWeaponSlot(a) - isWeaponSlot(b)))
       step(() => equipNewItem(body, U(), slot, it.kind, it), r => `${P}.${slot}: equipped new ${it.kind}${itemSubclassFor(it.kind) === 'Item' ? '' : ` (level ${it.level}, quality ${it.quality})`} (uid ${r.uid})`);
     if (cp.flags != null && (cp.flags >>> 0) !== (U().flags >>> 0)) {
       const old = U().flags;

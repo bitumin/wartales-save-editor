@@ -5,7 +5,7 @@ import { el, option } from '../dom.js';
 import {
   ALL_TREE_SKILLS, BASE_STATS, FACTION_PASSIVE_GROUPS, PROFESSION_LIST, KNOWN_FLAGS_MASK, PERSONALITY_VALUES, RECRUITABLE_CLASSES, TITLES, titleText,
   TRAIT_OPTIONS, UNIT_FLAG_BITS, UNIT_FLAG_NAMES, UNIT_RANK_NAMES, classBaseStat, className, classTree,
-  isPassiveSkill, itemFixedLevel, itemName, itemOptionsFor, itemSubclassFor, itemQualityMax, itemsForSlot, personalityName,
+  isPassiveSkill, isTwoHanded, itemFixedLevel, itemName, itemOptionsFor, itemSubclassFor, itemQualityMax, itemsForSlot, personalityName,
   skillName, traitName,
 } from '../catalog.js';
 import { anyWidthRange, capped, GAME, LIMITS } from '../limits.js';
@@ -54,6 +54,10 @@ export class UnitCard extends HTMLElement {
     this.append(details);
     this.watchStatTotals();
     this.querySelector('[data-role="class"]')?.addEventListener('change', () => this.refreshSlotPickers());
+    // What the off-hand takes depends on the weapons held, so any change in
+    // the weapon rows refreshes the other slots' choices.
+    const onWeapon = e => { if (e.target.closest?.('tr[data-slot="weapon"], tr[data-slot="secondaryWeapon"]')) this.refreshSlotPickers(); };
+    for (const type of ['change', 'pick']) this.querySelector('table.equip')?.addEventListener(type, onWeapon);
   }
 
   section(title, ...body) {
@@ -209,7 +213,19 @@ export class UnitCard extends HTMLElement {
   // in this card, so weapon lists follow a pending class change.
   slotUnit() {
     const cls = this.querySelector('[data-role="class"]');
-    return cls?.value && cls.value !== this.comp.kind ? { ...this.comp, kind: cls.value } : this.comp;
+    return { ...this.comp, kind: cls?.value || this.comp.kind, weapons: this.heldWeapons() };
+  }
+
+  // Item kinds the two weapon slots will hold once the pending edits on this
+  // card are applied (a swap, an unequip, a replacement or a new item).
+  heldWeapons() {
+    return ['weapon', 'secondaryWeapon'].map(slot => {
+      const row = this.querySelector(`tr[data-slot="${slot}"]`);
+      if (!row) return this.comp.slots.find(s => s.slot === slot)?.item_kind;
+      if (row.dataset.addKind) return row.dataset.addKind;
+      if (row.querySelector('[data-role="unequip"]')?.checked) return null;
+      return row.querySelector('[data-role="equip-kind"]')?.value ?? this.comp.slots.find(s => s.slot === slot)?.item_kind;
+    }).filter(Boolean);
   }
 
   // A picker whose options depend on the unit's class; refreshed on class change.
@@ -222,6 +238,7 @@ export class UnitCard extends HTMLElement {
 
   refreshSlotPickers() {
     for (const p of this.querySelectorAll('item-picker')) if (p._slotOptions) p.setGroups(itemGroups(p._slotOptions() || [], p._at));
+    for (const row of this.querySelectorAll('tr[data-slot]')) row._refresh?.();
   }
 
   // Item, level and quality cells for an item about to be equipped.
@@ -304,7 +321,8 @@ export class UnitCard extends HTMLElement {
       this.changed();
     };
     const cells = () => {
-      const why = {
+      const twoHanded = s.slot === 'left' && this.heldWeapons().some(isTwoHanded);
+      const why = twoHanded ? ['(empty — the two-handed weapon uses both hands)', 'A two-handed weapon fills the off-hand; equip a one-handed weapon first.'] : {
         secondaryWeapon: ['(empty — needs a “Second Weapon” skill)', 'The second weapon slot is unlocked by a class skill such as Second Weapon (sword); it then takes that weapon type.'],
         horseWeapon: ['(empty — needs a horseman class)', 'The mounted weapon slot is used once the unit has a horseman class (Knights of Fardensa); it then takes that class\'s weapons (lances).'],
       }[s.slot] || ['(empty)', null];
@@ -323,6 +341,14 @@ export class UnitCard extends HTMLElement {
     };
     row.append(...cells());
     row.dataset.slot = s.slot;
+    // The slot's choices can appear or vanish with other edits on the card
+    // (the off-hand closes when a two-handed weapon is picked): drop a pending
+    // item the slot can no longer take, otherwise redraw the empty cell.
+    row._refresh = () => {
+      if (s.slot !== 'left') return;
+      if (row.dataset.pending) { if (!options()) reset(); }
+      else row.replaceChildren(row.firstChild, ...cells());
+    };
     return row;
   }
 

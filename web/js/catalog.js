@@ -327,7 +327,7 @@ const SLOT_TYPES = {
   weapon: t => typeChain(t).includes('Weapon'),
   secondaryWeapon: t => typeChain(t).includes('Weapon'),
   horseWeapon: t => typeChain(t).includes('Weapon'),
-  left: t => t === 'Shield' || t === 'LeftHand',
+  left: t => typeChain(t).includes('LeftHand'),
   armor: t => itemFamily(t) === 'Armor',
   helmet: t => itemFamily(t) === 'Helmet',
   trinket0: t => t === 'BackPackAccessory' || t === 'AnimalAccessory',
@@ -359,6 +359,21 @@ export function weaponTypesFor(slot, unit) {
   if (slot === 'horseWeapon') return (unit.horseman && CLASS_WEAPONS[unit.horseman.kind]) || null;
   return null;
 }
+// What the off-hand slot takes, as st.unit.UnitClassData.getEquipSlots and
+// allowShield decide: nothing while a two-handed weapon is held in either
+// weapon slot (it fills both hands); otherwise left-hand items, plus shields
+// for classes that wield swords, maces or axes. `unit.weapons` (kinds in the
+// two weapon slots) overrides what the unit has equipped — the editor passes
+// the pending picks.
+const SHIELD_CLASS_WEAPONS = ['Shield', 'Sword', 'Mace', 'Axe'];
+export const isTwoHanded = kind => TWO_HANDED_TYPES.includes(ITEM_TYPES[kind]);
+export function leftTypesFor(unit) {
+  const held = unit.weapons
+    || (unit.slots || []).filter(s => (s.slot === 'weapon' || s.slot === 'secondaryWeapon') && s.item_kind).map(s => s.item_kind);
+  if (held.some(isTwoHanded)) return null;
+  const shield = (CLASS_WEAPONS[unit.kind] || []).some(w => SHIELD_CLASS_WEAPONS.includes(w));
+  return shield ? ['Shield', 'LeftHand'] : ['LeftHand'];
+}
 const weaponCache = new Map();
 function weaponGroups(allowed) {
   const key = allowed.join('|');
@@ -373,6 +388,14 @@ export function itemsForSlot(slot, unit = null) {
   if ((slot === 'weapon' || slot === 'secondaryWeapon' || slot === 'horseWeapon') && unit) {
     const allowed = weaponTypesFor(slot, unit);
     return allowed ? weaponGroups(allowed) : null;
+  }
+  if (slot === 'left' && unit) {
+    const allowed = leftTypesFor(unit);
+    if (!allowed) return null;
+    const key = `left:${allowed.join('|')}`;
+    // a shield is a left-hand item too; without shields only plain left-hand items remain
+    if (!slotCache.has(key)) slotCache.set(key, groupedItems((id, t) => SLOT_TYPES.left(t) && (allowed.includes('Shield') || t !== 'Shield')));
+    return slotCache.get(key);
   }
   if (!slotCache.has(slot)) slotCache.set(slot, groupedItems((id, t) => SLOT_TYPES[slot](t)));
   return slotCache.get(slot);

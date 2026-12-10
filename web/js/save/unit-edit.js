@@ -6,7 +6,7 @@
 import {
   clidBytes, concatBytes, encodeString, encodeVarint, readVarint, setVarint, spliceBytes,
 } from '../codec.js';
-import { BASE_CLASS, PERSONALITY_VALUES, UNIT_RANK_NAMES, itemSubclassFor } from '../catalog.js';
+import { BASE_CLASS, PERSONALITY_VALUES, UNIT_RANK_NAMES, itemSubclassFor, leftTypesFor } from '../catalog.js';
 import { encodeNewItem, nextUid } from './inventory.js';
 import { LIMITS } from '../limits.js';
 import { fieldEnd, fieldOff, int, removalBlocker } from './model.js';
@@ -286,6 +286,8 @@ export function equipNewItem(body, comp, slotName, kind, { level = 1, quality = 
   const s = comp.slots.find(x => x.slot === slotName);
   if (!s) throw new Error(`${comp.name}.${slotName}: slot not located`);
   if (s.kind !== 'null') throw new Error(`${comp.name}.${slotName}: slot is not empty`);
+  // The game leaves no off-hand slot next to a two-handed weapon.
+  if (slotName === 'left' && !leftTypesFor(comp)) throw new Error(`${comp.name}.left: a two-handed weapon is equipped, the off-hand can't take an item`);
   const subclass = itemSubclassFor(kind);
   if (!subclass) throw new Error(`${kind}: this item kind can't be created`);
   const uid = nextUid(comp.model);
