@@ -3,6 +3,7 @@
 // defined, and removal safety decided from actual references.
 
 import { readVarint, tryReadString } from '../codec.js';
+import { PLAGUED_CLASS, canRegisterPlaguedClass } from './hxbit.js';
 import { EQUIPMENT_SLOT_NAMES, FLAG_PRISONER, UNIT_FLAG_BITS, UNIT_RANK_NAMES, WEREWOLF_INJECTIONS } from '../catalog.js';
 
 const INJECTIONS = new Set(WEREWOLF_INJECTIONS.map(([id]) => id));
@@ -58,6 +59,7 @@ function classDataOf(m, u) {
 // field's byte range, the class it holds (null when absent) and whether this
 // save can take a new one (its schema must already be in the file).
 const SUBCLASS_SCHEMAS = {
+  plagued: [PLAGUED_CLASS],
   werewolf: ['st.unit.UnitClassDataWerewolf'],
   horseman: ['st.unit.UnitClassDataHorseman', 'st.unit.ClassProgressGoals'],
 };
@@ -71,7 +73,7 @@ function subclassesOf(m, cd) {
       off, end: fieldEnd(cd, name), obj: r.obj, isDef: !!r.def,
       kind: r.obj ? str(m, fieldOff(r.obj, 'kind')) || '' : null,
       kind_off: r.obj ? fieldOff(r.obj, 'kind') : null, kind_end_off: r.obj ? fieldEnd(r.obj, 'kind') : null,
-      canAdd: schemas.every(s => m.header.schemas.has(s)),
+      canAdd: schemas.every(s => m.header.schemas.has(s)) || (name === 'plagued' && canRegisterPlaguedClass(m.body)),
     };
     // Horseman progress (st.unit.ClassProgressGoals): the skills unlocked by
     // completed goals, the one in use per tree row, and the goal in progress.

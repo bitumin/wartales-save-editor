@@ -26,7 +26,7 @@ Feature requests that weren't implemented yet because they can't be verified wit
 - Lycanthropy: curing in-game also drops werewolf skills, injections and the `WerewolfEasyTransform` trait; the editor only removes the class data, the gene status, `WerewolfTransformed` and the `Werewolf` trait.
 - A horseman's running goal (progress.currentGoal + selectedSkill) is also listed in `st.player.GoalManager.goals`; the editor cancels it by clearing both fields and dropping the list entry, and does so automatically when Horseman is removed. Not yet checked in-game.
 - Lycanthropes have no tree: a form's skills are fixed by its class, and it shares the base class's XP progress. The one editable extra is the injection (a status of type WerewolfInjection: PackInstinct, CorrosiveBite, Infecting, Metabolic); the editor sets it from the Lycanthrope panel.
-- The plagued class (`UnitClassesData.plagued`) is not handled.
+- Plagued: `UnitClassesData.plagued` is a `UnitClassDataPlagued` {unit, kind:"Plagueridden"} (`st.Unit.ensurePlaguedClass`); it is the active class only while the unit has the `Plagued_Madness` status (`UnitClassesData.getActiveClass`). No sample save holds one, so the editor registers the class in the save's class table itself (same schema and checksum as the lycanthrope class data, table id one above `UnitClassDataBase`). **Untested in-game — this is the first edit that touches the class table.** Going mad in-game also moves hand-held items to the inventory; the editor leaves equipment alone.
 - Horses are not listed as party units.
 
 ## Smaller follow-ups

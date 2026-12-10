@@ -113,6 +113,17 @@ export class UnitCard extends HTMLElement {
     const syncInject = () => { inject.disabled = !wolf.value; if (!wolf.value) inject.value = ''; };
     syncInject();
     wolf.addEventListener('change', () => { syncInject(); this.refreshSlotPickers(); });
+    // Plague-ridden: the class data alone is dormant; the madness status makes it the active class.
+    const pl = c.sub.plagued, plState = !pl?.obj ? '' : c.statuses.some(s => s.kind === 'Plagued_Madness') ? 'mad' : 'dormant';
+    const plague = pl && pl.off != null ? trackedSelect([
+      option('', 'No'), option('dormant', `${className('Plagueridden')} (dormant)`), option('mad', `${className('Plagueridden')} (in madness)`),
+    ], plState, { data: { role: 'plagued' } }) : null;
+    if (plague) {
+      plague.title = 'Plague-ridden class. Dormant: the unit keeps its normal class. In madness: the plague-ridden class takes over (the game also takes the unit\'s weapons off; the editor leaves them).';
+      const syncPlague = () => { plague.disabled = !!wolf.value || (!pl.obj && !pl.canAdd); if (wolf.value && !pl.obj) plague.value = ''; };
+      syncPlague();
+      wolf.addEventListener('change', syncPlague);
+    }
     const horseBlock = subclassRemovalBlocker(c, 'horseman');
     const horse = trackedSelect([
       option('', 'No'),
@@ -160,6 +171,7 @@ export class UnitCard extends HTMLElement {
       el('div', { class: 'subclass-head' }, el('span', { class: 'subclass-name', text: name }), ctrl, el('span', { class: 'hint', text: desc })), body);
     return this.section('Subclasses',
       panel('Lycanthrope', el('span', { class: 'subclass-ctrls' }, wolf, inject), ''),
+      plague ? panel('Plagued', plague, '') : null,
       panel('Horseman', horse, '', tree, treeNote));
   }
 
@@ -523,6 +535,7 @@ export class UnitCard extends HTMLElement {
     const rank = changedValue(q('rank')[0]); if (rank !== undefined) set('rank', Number(rank));
     const wolf = q('werewolf')[0]; const wv = wolf && changedValue(wolf); if (wv !== undefined && wv !== false) set('werewolf', wv);
     const horse = q('horseman')[0]; const hv = horse && changedValue(horse); if (hv !== undefined && hv !== false) set('horseman', hv === '1');
+    const plv = q('plagued')[0] && changedValue(q('plagued')[0]); if (plv !== undefined && plv !== false) set('plagued', plv);
     const inj = q('injection')[0]; const iv = inj && wolf?.value ? changedValue(inj) : undefined; if (iv !== undefined && iv !== false) set('injection', iv);
     if (horse?.value && this.querySelector('[data-role="horse-goal"][data-mode="remove"]')) set('horsemanGoalCancel', true);
     const hChips = [...this.querySelectorAll('[data-chips="horse-skill"] .chip:not(.goal)')];

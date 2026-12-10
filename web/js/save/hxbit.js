@@ -13,7 +13,7 @@
 // where each unit, item and field lives — including units stored inside
 // other units.
 
-import { readString, readVarint, viewOf } from '../codec.js';
+import { concatBytes, encodeString, encodeVarint, readString, readVarint, spliceBytes, viewOf } from '../codec.js';
 
 // hxbit.PropTypeDesc constructor order.
 const PT = ['PInt', 'PFloat', 'PBool', 'PString', 'PBytes', 'PSerializable', 'PEnum', 'PMap', 'PArray',
@@ -57,6 +57,49 @@ export function readHeader(body) {
   }
   if (p !== contentStart) throw new Error(`schema block ends at ${p}, expected ${contentStart}`);
   return { version, table, schemas, schemaStart, contentStart };
+}
+
+// A class that has never been written to this save is missing from its class
+// table, and the game can't read an object of a class the table doesn't list.
+// The plagued class data (st.unit.UnitClassDataPlagued) declares no field of
+// its own, exactly like the lycanthrope one, so its schema — and the checksum
+// taken over it — are the lycanthrope's; its table id is the one the game
+// leaves free between the base class data and the lycanthrope one.
+export const PLAGUED_CLASS = 'st.unit.UnitClassDataPlagued';
+const PLAGUED_MODEL = 'st.unit.UnitClassDataWerewolf', PLAGUED_AFTER = 'st.unit.UnitClassDataBase';
+
+// Where and how the plagued class would be registered, or null when this save
+// doesn't allow it (already there, or its table isn't laid out as expected).
+function plaguedRegistration(body) {
+  const h = readHeader(body);
+  if (h.schemas.has(PLAGUED_CLASS)) return null;
+  const at = h.table.findIndex(e => e.name === PLAGUED_AFTER), model = h.table.findIndex(e => e.name === PLAGUED_MODEL);
+  if (at < 0 || model < 0) return null;
+  const id = h.table[at].id + 1;
+  if (h.table[model].id !== id + 1 || h.table.some(e => e.id === id)) return null;
+  const starts = h.table.map(e => h.schemas.get(e.name).start).concat(h.contentStart);
+  return { h, at, id, checksum: h.table[model].checksum, schema: body.slice(starts[model], starts[model + 1]), schemaAt: starts[at + 1] };
+}
+export const canRegisterPlaguedClass = body => { try { return !!plaguedRegistration(body); } catch { return false; } };
+
+// Add the plagued class to the save's class table and schema block.
+export function registerPlaguedClass(body) {
+  const r = plaguedRegistration(body);
+  if (!r) throw new Error('this save\'s class table can\'t take the plagued class');
+  // walk the table again for byte positions: name, id (2 bytes), checksum (4 bytes) per entry
+  let p = readString(body, 0)[1] + 1;
+  for (let i = 0; i <= r.at; i++) p = readString(body, p)[1] + 6;
+  const entry = new Uint8Array(6);
+  entry[0] = r.id >> 8; entry[1] = r.id & 0xFF;
+  new DataView(entry.buffer).setInt32(2, r.checksum, true);
+  const lenOff = r.h.schemaStart - encodeVarint(r.h.contentStart - r.h.schemaStart).length;
+  if (readVarint(body, lenOff)[0] !== r.h.contentStart - r.h.schemaStart) throw new Error('schema block length not where expected');
+  // back to front, so earlier offsets stay valid
+  body = spliceBytes(body, r.schemaAt, r.schemaAt, r.schema);
+  body = spliceBytes(body, lenOff, r.h.schemaStart, encodeVarint(r.h.contentStart - r.h.schemaStart + r.schema.length));
+  body = spliceBytes(body, p, p, concatBytes([encodeString(PLAGUED_CLASS), entry]));
+  readHeader(body);                                           // must still parse
+  return { body };
 }
 
 function readTypeDesc(b, p) {

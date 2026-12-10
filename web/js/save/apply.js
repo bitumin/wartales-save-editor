@@ -24,6 +24,7 @@
 import { pack, setVarint, unpack } from '../codec.js';
 import { RESOURCE_LABEL, UNIT_RANK_NAMES, WEREWOLF_INJECTIONS, itemSubclassFor } from '../catalog.js';
 import { buildModel } from './model.js';
+import { PLAGUED_CLASS, registerPlaguedClass } from './hxbit.js';
 import {
   clearSlot, encodeSlotEntry, fillSlot, findInventory, findResources, nextUid, patchSlotQty, stackFor,
 } from './inventory.js';
@@ -31,7 +32,7 @@ import { partyUnits, sumUpgrades } from './unit.js';
 import {
   addTrait, baseClassOf, rewriteJobTrait, setJobLevel, setJobRef, clearCompanionEquipment, equipNewItem, patchCompanionInt, patchCompanionRank,
   patchEquipmentInt, patchProfession, removeTrait, removeUnit, resetCompanionBuild, rewriteClass,
-  rewriteEquipmentKind, addStatus, removeStatus, setHorsemanClass, setHorsemanSkills, cancelHorsemanGoal, setSkillLevel, setWerewolfClass, WEREWOLF_GENES, setLearntSkills, setUnitFlags, setUnitPersonality, setUnitTitle, setUpgradeTotal,
+  rewriteEquipmentKind, addStatus, removeStatus, setHorsemanClass, setHorsemanSkills, cancelHorsemanGoal, setPlaguedClass, PLAGUED_STATUS, setSkillLevel, setWerewolfClass, WEREWOLF_GENES, setLearntSkills, setUnitFlags, setUnitPersonality, setUnitTitle, setUpgradeTotal,
   unequipItem,
 } from './unit-edit.js';
 import {
@@ -169,6 +170,24 @@ export function applyEdits(srcBody, edits, srcHeader = null) {
         const hasTrait = U().post.traits.some(t => t.trait_kind === 'Werewolf');
         if (want && !hasTrait) step(() => addTrait(body, U(), 'Werewolf'), r => `${P}: trait Werewolf added (uid ${r.uid})`);
         if (!want && hasTrait) step(() => removeTrait(body, U(), 'Werewolf'), `${P}: trait Werewolf removed`);
+      }
+    }
+    // Plague-ridden: '' (no class data), 'dormant' (class data only) or 'mad'
+    // (class data + the Plagued_Madness status that makes it the active class).
+    if (cp.plagued !== undefined) {
+      const want = cp.plagued || '', s = U().sub?.plagued;
+      if (!s || s.off == null) err(`${P}: this save has no plagued class data`);
+      else if (!['', 'dormant', 'mad'].includes(want)) err(`${P}: '${want}' is not a plagued state`);
+      else if (want && U().sub.werewolf.kind) err(`${P}: a lycanthrope can't be plague-ridden`);
+      else {
+        const hasStatus = () => U().statuses.some(x => x.kind === PLAGUED_STATUS);
+        if (want && !s.obj) {
+          if (!M().header.schemas.has(PLAGUED_CLASS)) step(() => registerPlaguedClass(body), 'Plagued class registered in the save\'s class table');
+          step(() => setPlaguedClass(body, U(), true), r => `${P}: plagued class added (uid ${r.uid})`);
+        }
+        if (want === 'mad' && !hasStatus()) step(() => addStatus(body, U(), PLAGUED_STATUS), r => `${P}: status ${PLAGUED_STATUS} added (uid ${r.uid})`);
+        if (want !== 'mad' && hasStatus()) step(() => removeStatus(body, U(), PLAGUED_STATUS), `${P}: status ${PLAGUED_STATUS} removed`);
+        if (!want && U().sub.plagued.obj) step(() => setPlaguedClass(body, U(), false), `${P}: plagued class removed`);
       }
     }
     // Injection: one status of its kind at a time; a unit that is no longer a
@@ -393,6 +412,7 @@ export async function packAndVerify(state, body, edits, placements = [], header 
       if (want) check(rt.statuses.some(s => s.kind === WEREWOLF_GENES[want]) && rt.post.traits.some(t => t.trait_kind === 'Werewolf'), `${P}: lycanthrope gene and trait present`);
     }
     if (cp.injection !== undefined && rt.sub?.werewolf.kind) check((rt.injection ?? null) === (cp.injection || null), `${P}.injection: ${rt.injection ?? 'none'}`, cp.injection || 'none');
+    if (cp.plagued !== undefined && rt.sub?.plagued) { const got = !rt.sub.plagued.obj ? '' : rt.statuses.some(x => x.kind === PLAGUED_STATUS) ? 'mad' : 'dormant'; check(got === (cp.plagued || ''), `${P}.plagued: ${got || 'none'}`, cp.plagued || 'none'); }
     if (cp.horsemanGoalCancel && rt.sub?.horseman.obj) check(!rt.sub.horseman.goal_uid && !rt.sub.horseman.target, `${P}: no horseman goal in progress`);
     if (cp.horseman !== undefined && rt.sub) check(!!rt.sub.horseman.obj === cp.horseman, `${P}: horseman class ${rt.sub.horseman.obj ? `present (${rt.sub.horseman.kind})` : 'absent'}`);
     if (cp.horsemanSkills && rt.sub?.horseman.obj) {

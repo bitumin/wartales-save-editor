@@ -9,6 +9,7 @@ import {
 import { BASE_CLASS, LEGACY_RANK_COUNT, PERSONALITY_VALUES, UNIT_RANK_NAMES, itemSubclassFor, leftTypesFor } from '../catalog.js';
 import { encodeNewItem, nextUid } from './inventory.js';
 import { LIMITS } from '../limits.js';
+import { PLAGUED_CLASS, clidOf } from './hxbit.js';
 import { fieldEnd, fieldOff, int, locate, objectsIn, refArray, removalBlocker } from './model.js';
 import { UNIT_TRAIT_CLID, looksLikeSkill, rosterRemovalBlocker } from './unit.js';
 
@@ -253,6 +254,22 @@ function clearSubclass(body, comp, name) {
   const why = subclassRemovalBlocker(comp, name);
   if (why) throw new Error(`${comp.name}: can't remove the ${name} class — ${why}`);
   return spliceBytes(body, s.off, s.end, new Uint8Array([0x00]));
+}
+
+// Give the unit the plague-ridden class data the way st.Unit.ensurePlaguedClass
+// does, or take it away. The class must be in the save's class table first
+// (registerPlaguedClass). It only becomes the unit's active class while the
+// unit carries the Plagued_Madness status.
+export const PLAGUED_KIND = 'Plagueridden', PLAGUED_STATUS = 'Plagued_Madness';
+export function setPlaguedClass(body, comp, on) {
+  const s = subclassSlot(comp, 'plagued');
+  if (!on) return { body: clearSubclass(body, comp, 'plagued') };
+  if (s.obj) throw new Error(`${comp.name}: already has a plagued class`);
+  if (!comp.model.header.schemas.has(PLAGUED_CLASS)) throw new Error(`${comp.name}: the plagued class isn't registered in this save`);
+  const uid = nextUid(comp.model);
+  const clid = clidOf(PLAGUED_CLASS);
+  const blob = concatBytes([encodeVarint(uid), new Uint8Array([clid >> 8, clid & 0xFF]), encodeVarint(comp.uid), encodeString(PLAGUED_KIND)]);
+  return { body: spliceBytes(body, s.off, s.end, blob), uid };
 }
 
 // Set, change (kind) or remove (null) the unit's lycanthrope class data.
