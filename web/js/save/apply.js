@@ -31,7 +31,7 @@ import { partyUnits, sumUpgrades } from './unit.js';
 import {
   addTrait, baseClassOf, rewriteJobTrait, setJobLevel, setJobRef, clearCompanionEquipment, equipNewItem, patchCompanionInt, patchCompanionRank,
   patchEquipmentInt, patchProfession, removeTrait, removeUnit, resetCompanionBuild, rewriteClass,
-  rewriteEquipmentKind, addStatus, removeStatus, setHorsemanClass, setHorsemanSkills, setSkillLevel, setWerewolfClass, WEREWOLF_GENES, setLearntSkills, setUnitFlags, setUnitPersonality, setUnitTitle, setUpgradeTotal,
+  rewriteEquipmentKind, addStatus, removeStatus, setHorsemanClass, setHorsemanSkills, cancelHorsemanGoal, setSkillLevel, setWerewolfClass, WEREWOLF_GENES, setLearntSkills, setUnitFlags, setUnitPersonality, setUnitTitle, setUpgradeTotal,
   unequipItem,
 } from './unit-edit.js';
 import {
@@ -182,6 +182,11 @@ export function applyEdits(srcBody, edits, srcHeader = null) {
         for (const k of U().statuses.map(s => s.kind).filter(k => all.includes(k) && k !== want)) step(() => removeStatus(body, U(), k), `${P}: injection ${k} removed`);
         if (want && !U().statuses.some(s => s.kind === want)) step(() => addStatus(body, U(), want), r => `${P}: injection ${want} added (uid ${r.uid})`);
       }
+    }
+    // A goal in progress goes when asked, and always before the class itself is removed.
+    if ((cp.horsemanGoalCancel || cp.horseman === false) && U().sub?.horseman.goal_uid) {
+      const t = U().sub.horseman.target;
+      step(() => cancelHorsemanGoal(body, U()), `${P}: horseman goal cancelled${t ? ` (${t})` : ''}`);
     }
     if (cp.horseman !== undefined) {
       if (!U().sub) err(`${P}: this game version has no horseman class`);
@@ -388,6 +393,7 @@ export async function packAndVerify(state, body, edits, placements = [], header 
       if (want) check(rt.statuses.some(s => s.kind === WEREWOLF_GENES[want]) && rt.post.traits.some(t => t.trait_kind === 'Werewolf'), `${P}: lycanthrope gene and trait present`);
     }
     if (cp.injection !== undefined && rt.sub?.werewolf.kind) check((rt.injection ?? null) === (cp.injection || null), `${P}.injection: ${rt.injection ?? 'none'}`, cp.injection || 'none');
+    if (cp.horsemanGoalCancel && rt.sub?.horseman.obj) check(!rt.sub.horseman.goal_uid && !rt.sub.horseman.target, `${P}: no horseman goal in progress`);
     if (cp.horseman !== undefined && rt.sub) check(!!rt.sub.horseman.obj === cp.horseman, `${P}: horseman class ${rt.sub.horseman.obj ? `present (${rt.sub.horseman.kind})` : 'absent'}`);
     if (cp.horsemanSkills && rt.sub?.horseman.obj) {
       const h = rt.sub.horseman, { levels, active } = cp.horsemanSkills;

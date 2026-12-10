@@ -135,12 +135,23 @@ export class UnitCard extends HTMLElement {
       // one picker group per specialisation path (a column of the tree), then the final skill
       groups: [...new Set(HORSEMAN_TREE.flatMap(([, skills]) => skills.map(([, , path]) => path)))].map(path =>
         [path ? `${className(path)}${DLC_PATHS.includes(path) ? ' (DLC)' : ''}` : 'Final skill', HORSEMAN_TREE.flatMap(([, skills]) => skills.filter(([, , p]) => p === path).map(([id]) => id))]),
-      label: id => `${skillName(id)}${h.target === id ? ' ◎' : ''}`,
+      label: id => skillName(id),
       hint: id => [tierOf[id] ? `Tier ${tierOf[id]}` : '', (h.active || []).includes(id) ? 'in use' : ''].filter(Boolean).join(' · '),
       title: id => [pathOf[id] ? `${className(pathOf[id])} path` : 'Final skill', `tier ${tierOf[id]}`, (h.active || []).includes(id) ? 'in use' : ''].filter(Boolean).join(' · '),
       role: 'horse-skill', placeholder: 'Unlock a horseman skill…', onChange: () => this.changed(),
       star: { on: id => (c.skillLevels[id] ?? 1) >= 2, allowed: id => upgradable.has(id), title: 'Upgraded (the skill\'s second goal)' },
     }));
+    // The goal in progress, as a pill of its own: × cancels it.
+    let goal = null;
+    if (h.goal_uid) {
+      const x = el('button', { type: 'button', class: 'chip-x', text: '×' });
+      goal = el('span', { class: 'chip goal', data: { mode: 'existing', role: 'horse-goal' }, title: `Goal in progress${h.target ? `: ${skillName(h.target)} (${h.target})` : ''}` },
+        `◎ ${h.target ? skillName(h.target) : 'goal'}`, x);
+      const sync = () => { const rm = goal.dataset.mode === 'remove'; goal.classList.toggle('remove', rm); x.title = rm ? 'Keep the goal' : 'Cancel the goal'; x.setAttribute('aria-label', x.title); };
+      x.addEventListener('click', () => { goal.dataset.mode = goal.dataset.mode === 'remove' ? 'existing' : 'remove'; sync(); this.changed(); });
+      sync();
+      tree.querySelector('.chips').append(goal);
+    }
     const treeNote = el('p', { class: 'muted small', text: '★ upgraded · ◎ goal in progress' });
     const showTree = () => { tree.hidden = treeNote.hidden = !horse.value; };
     showTree();
@@ -149,7 +160,7 @@ export class UnitCard extends HTMLElement {
       el('div', { class: 'subclass-head' }, el('span', { class: 'subclass-name', text: name }), ctrl, el('span', { class: 'hint', text: desc })), body);
     return this.section('Subclasses',
       panel('Lycanthrope', el('span', { class: 'subclass-ctrls' }, wolf, inject), ''),
-      panel('Horseman', horse, h.obj && horseBlock ? 'goal running' : '', tree, treeNote));
+      panel('Horseman', horse, '', tree, treeNote));
   }
 
   renderProgress() {
@@ -513,7 +524,8 @@ export class UnitCard extends HTMLElement {
     const wolf = q('werewolf')[0]; const wv = wolf && changedValue(wolf); if (wv !== undefined && wv !== false) set('werewolf', wv);
     const horse = q('horseman')[0]; const hv = horse && changedValue(horse); if (hv !== undefined && hv !== false) set('horseman', hv === '1');
     const inj = q('injection')[0]; const iv = inj && wolf?.value ? changedValue(inj) : undefined; if (iv !== undefined && iv !== false) set('injection', iv);
-    const hChips = [...this.querySelectorAll('[data-chips="horse-skill"] .chip')];
+    if (horse?.value && this.querySelector('[data-role="horse-goal"][data-mode="remove"]')) set('horsemanGoalCancel', true);
+    const hChips = [...this.querySelectorAll('[data-chips="horse-skill"] .chip:not(.goal)')];
     if (horse?.value && hChips.some(ch => ch.dataset.mode !== 'existing' || ch.dataset.star !== ch.dataset.starOrig)) {
       const kept = hChips.filter(ch => ch.dataset.mode !== 'remove');
       const levels = Object.fromEntries(HORSEMAN_TREE.flatMap(([, skills]) => skills.map(([id]) => [id, 0])));

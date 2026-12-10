@@ -9,7 +9,7 @@ import {
 import { BASE_CLASS, LEGACY_RANK_COUNT, PERSONALITY_VALUES, UNIT_RANK_NAMES, itemSubclassFor, leftTypesFor } from '../catalog.js';
 import { encodeNewItem, nextUid } from './inventory.js';
 import { LIMITS } from '../limits.js';
-import { fieldEnd, fieldOff, int, removalBlocker } from './model.js';
+import { fieldEnd, fieldOff, int, locate, objectsIn, refArray, removalBlocker } from './model.js';
 import { UNIT_TRAIT_CLID, looksLikeSkill, rosterRemovalBlocker } from './unit.js';
 
 const inRange = (v, [lo, hi]) => Number.isInteger(v) && v >= lo && v <= hi;
@@ -235,7 +235,17 @@ export function subclassRemovalBlocker(comp, name) {
   const s = comp.sub?.[name];
   if (!s?.obj) return null;
   if (!s.isDef) return null;                                    // a bare reference: nothing is dropped
-  return removalBlocker(comp.model, s.off, s.end) ? 'its data is referenced elsewhere in the save (a mount or a running goal)' : null;
+  // A running horseman goal is cancelled along with the class, so the goal
+  // list's entry for it doesn't count.
+  let skip = new Set();
+  if (name === 'horseman' && s.goal_uid) {
+    try { skip = new Set(horsemanGoalPlan(comp).listed.map(e => e.start)); } catch (e) { return e.message; }
+  }
+  const m = comp.model;
+  for (const o of objectsIn(m, s.off, s.end))
+    if ((m.refs.get(o.uid) || []).some(([a]) => (a < s.off || a >= s.end) && !skip.has(a)))
+      return 'its data is referenced elsewhere in the save (a mount)';
+  return null;
 }
 
 function clearSubclass(body, comp, name) {
@@ -272,6 +282,50 @@ export function setHorsemanClass(body, comp, on) {
     new Uint8Array([0x00, 0x00]),                              // mount=null, lastMount=null
   ]);
   return { body: spliceBytes(body, s.off, s.end, blob), uid };
+}
+
+// What cancelling the horseman's running goal has to touch: the goal held in
+// its progress (currentGoal) and the goal's entry in each st.player.GoalManager
+// list — the save's only other references to it. Throws when anything else
+// points at the goal or at something stored inside it.
+function horsemanGoalPlan(comp) {
+  const h = subclassSlot(comp, 'horseman'), m = comp.model;
+  if (!h.goal_uid) throw new Error(`${comp.name}: no horseman goal in progress`);
+  const inGoal = a => a >= h.goal_off && a < h.goal_end_off;
+  const listed = [];                                            // { start, end, count_off } per goal-list entry
+  for (const gm of m.byClass.get('st.player.GoalManager') || []) {
+    const off = fieldOff(gm, 'goals');
+    if (off == null) continue;
+    for (const it of refArray(m, off).items) if (it.uid === h.goal_uid) listed.push({ start: it.start, end: it.end, count_off: off });
+  }
+  const inList = a => listed.some(e => a >= e.start && a < e.end);
+  const spans = [[h.goal_off, h.goal_end_off], ...listed.map(e => [e.start, e.end])];
+  for (const [a, b] of spans) for (const o of objectsIn(m, a, b))
+    for (const [at] of m.refs.get(o.uid) || []) if (!inGoal(at) && !inList(at)) {
+      const where = locate(m, at);
+      throw new Error(`the goal is also used by ${where ? `${where.obj.cls.replace(/^st\./, '')}.${where.field}` : 'another part of the save'}`);
+    }
+  for (const [at] of m.refs.get(h.goal_uid) || []) if (!inGoal(at) && !inList(at)) throw new Error('the goal is referenced outside the goal list');
+  return { h, listed };
+}
+
+// Cancel the goal in progress: drop it from the goal list(s), then clear the
+// progress's currentGoal and selectedSkill (st.unit.ClassProgressGoals.onRemoved).
+export function cancelHorsemanGoal(body, comp) {
+  let plan;
+  try { plan = horsemanGoalPlan(comp); } catch (e) { throw new Error(`${comp.name}: can't cancel the horseman goal — ${e.message}`); }
+  const { h, listed } = plan;
+  const edits = [
+    { start: h.goal_off, end: h.goal_end_off, bytes: new Uint8Array([0x00]) },
+    { start: h.target_off, end: h.target_end_off, bytes: encodeString(null) },
+    ...listed.map(e => ({ start: e.start, end: e.end, bytes: new Uint8Array(0) })),
+  ];
+  for (const off of new Set(listed.map(e => e.count_off))) {
+    const [np1, after] = readVarint(body, off);
+    edits.push({ start: off, end: after, bytes: encodeVarint(np1 - listed.filter(e => e.count_off === off).length) });
+  }
+  for (const e of edits.sort((a, b) => b.start - a.start)) body = spliceBytes(body, e.start, e.end, e.bytes);
+  return { body };
 }
 
 const encodeStrings = list => concatBytes([encodeVarint(list.length + 1), ...list.map(encodeString)]);

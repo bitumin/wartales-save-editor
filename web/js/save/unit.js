@@ -80,6 +80,9 @@ function subclassesOf(m, cd) {
       unlocked: stringsOf(m, fieldOff(p, 'unlockedSkills')), unlocked_off: fieldOff(p, 'unlockedSkills'), unlocked_end_off: fieldEnd(p, 'unlockedSkills'),
       active: stringsOf(m, fieldOff(p, 'activeSkills')), active_off: fieldOff(p, 'activeSkills'), active_end_off: fieldEnd(p, 'activeSkills'),
       target: str(m, fieldOff(p, 'selectedSkill')) || null,
+      target_off: fieldOff(p, 'selectedSkill'), target_end_off: fieldEnd(p, 'selectedSkill'),
+      goal_off: fieldOff(p, 'currentGoal'), goal_end_off: fieldEnd(p, 'currentGoal'),
+      goal_uid: refAt(m, fieldOff(p, 'currentGoal')).uid || null,
     });
   }
   return out;
