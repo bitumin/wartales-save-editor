@@ -11,9 +11,11 @@ import { picker } from './picker.js';
 // label:   id → display text;  hint: id → secondary text (optional)
 // role:    tag used to find this editor's chips
 // max:     maximum number of entries after edits
-export function chipEditor({ items, groups, label, hint = () => '', role, max, placeholder, onChange }) {
+// star:    optional { on: id → bool, allowed: id → bool, title } — a ★ toggle on
+//          each chip (data-star '1' | '0'), e.g. an upgraded skill
+export function chipEditor({ items, groups, label, hint = () => '', role, max, placeholder, onChange, star = null, title = null }) {
   const list = el('div', { class: 'chips', data: { chips: role } });
-  const titleFor = id => label(id) === id ? id : `${label(id)} · ${id}`;
+  const titleFor = id => (label(id) === id ? id : `${label(id)} · ${id}`) + (title?.(id) ? ` — ${title(id)}` : '');
   const present = () => new Set([...list.querySelectorAll('.chip:not(.remove)')].map(c => c.dataset.id));
 
   const chip = (id, mode, locked) => {
@@ -33,6 +35,15 @@ export function chipEditor({ items, groups, label, hint = () => '', role, max, p
       onChange();
     });
     sync();
+    if (star?.allowed(id)) {
+      const on = mode === 'existing' && star.on(id);
+      const sb = el('button', { type: 'button', class: 'chip-star', text: '★', title: star.title });
+      const paint = () => { sb.setAttribute('aria-pressed', c.dataset.star === '1' ? 'true' : 'false'); };
+      c.dataset.star = c.dataset.starOrig = on ? '1' : '0';
+      sb.addEventListener('click', () => { c.dataset.star = c.dataset.star === '1' ? '0' : '1'; paint(); onChange(); });
+      paint();
+      c.append(sb);
+    }
     c.append(btn);
     return c;
   };
@@ -61,4 +72,5 @@ export const pendingChips = (root, role, mode) =>
 export function resetChips(root) {
   root.querySelectorAll('.chip[data-mode="add"]').forEach(c => c.remove());
   root.querySelectorAll('.chip[data-mode="remove"]').forEach(c => c.querySelector('.chip-x')?.click());
+  root.querySelectorAll('.chip[data-star]').forEach(c => { if (c.dataset.star !== c.dataset.starOrig) c.querySelector('.chip-star')?.click(); });
 }

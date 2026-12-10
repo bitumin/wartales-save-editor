@@ -347,3 +347,17 @@ table.inv tbody tr:hover { background: rgba(201,165,92,.04); }
   .picker-btn .picker-hint { display: none; }
 }
 .unit .title-text { color: var(--accent); font: italic 14px var(--serif); }
+
+/* Subclasses: one boxed panel per subclass, the horseman tree inside its own. */
+.subclass { border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; margin-top: 6px; background: rgba(255,255,255,.02); }
+.subclass-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.subclass-name { font-weight: 600; min-width: 92px; }
+.subclass-head select { width: auto; min-width: 190px; }
+.subclass-head .hint { margin: 0; }
+.horse-tree { margin-top: 8px; }
+.chip-star { background: none; border: none; padding: 0 0 0 5px; color: var(--text-faint); font-size: 13px; line-height: 1; height: auto; opacity: .45; }
+.chip-star:hover:not(:disabled) { background: none; opacity: 1; }
+.chip-star[aria-pressed="true"] { color: var(--warn); opacity: 1; }
+.subclass-extra { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+.subclass-extra .field-label { min-width: 92px; }
+.subclass-extra select { width: auto; min-width: 190px; }

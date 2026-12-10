@@ -4,7 +4,7 @@
 import { el, option } from '../dom.js';
 import {
   ALL_TREE_SKILLS, BASE_STATS, FACTION_PASSIVE_GROUPS, PROFESSION_LIST, KNOWN_FLAGS_MASK, PERSONALITY_VALUES, RECRUITABLE_CLASSES, TITLES, titleText,
-  TRAIT_OPTIONS, HORSEMAN_TREE, UNIT_FLAG_BITS, UNIT_FLAG_NAMES, UNIT_RANK_NAMES, LEGACY_RANK_COUNT, isAnimalClass, classBaseStat, className, classTree,
+  TRAIT_OPTIONS, HORSEMAN_TREE, WEREWOLF_INJECTIONS, UNIT_FLAG_BITS, UNIT_FLAG_NAMES, UNIT_RANK_NAMES, LEGACY_RANK_COUNT, isAnimalClass, classBaseStat, className, classTree,
   isPassiveSkill, isTwoHanded, itemFixedLevel, itemName, itemOptionsFor, itemSubclassFor, itemQualityMax, itemsForSlot, personalityName,
   skillName, traitName,
 } from '../catalog.js';
@@ -105,7 +105,14 @@ export class UnitCard extends HTMLElement {
     wolf.title = !w.kind && !w.canAdd ? 'This save holds no lycanthrope yet, so the editor has nothing to model the data on.'
       : 'Lycanthrope form the unit can turn into. Sets the class data, the gene status (Gamma: Lycanthrope, Beta: Hypertrophied) and the Werewolf trait together.'
         + (wolfBlock ? ` Can't be removed: ${wolfBlock}.` : '');
-    wolf.addEventListener('change', () => this.refreshSlotPickers());
+    const inject = trackedSelect([
+      option('', 'No injection'),
+      ...WEREWOLF_INJECTIONS.map(([id, name]) => option(id, name)),
+    ], c.injection || '', { data: { role: 'injection' } });
+    inject.title = 'The injection a lycanthrope carries (one at a time); it grants the skill of the same name.';
+    const syncInject = () => { inject.disabled = !wolf.value; if (!wolf.value) inject.value = ''; };
+    syncInject();
+    wolf.addEventListener('change', () => { syncInject(); this.refreshSlotPickers(); });
     const horseBlock = subclassRemovalBlocker(c, 'horseman');
     const horse = trackedSelect([
       option('', 'No'),
@@ -116,30 +123,33 @@ export class UnitCard extends HTMLElement {
       ? (horseBlock ? `Can't be removed: ${horseBlock}.` : `${h.kind} — removing it drops the class and its progress; a mounted weapon stays in its slot until you unequip it.`)
       : h.canAdd ? 'Adds the Horseman class as the riding manual does: no skill unlocked yet and no mount. Assign a horse in-game; the mounted weapon slot then takes lances.'
         : 'This save holds no horseman yet, so the editor has nothing to model the data on.';
-    // Horseman tree: one control per skill. Goals are skipped — a skill set
-    // here is simply unlocked, as if its goal had been completed.
-    const STATES = [['0', 'Locked'], ['1', 'Unlocked'], ['1a', 'In use'], ['2', 'Upgraded'], ['2a', 'Upgraded · in use']];
-    const stateOf = id => {
-      if (!h.unlocked?.includes(id)) return '0';
-      return `${(c.skillLevels[id] ?? 1) >= 2 ? 2 : 1}${h.active.includes(id) ? 'a' : ''}`;
-    };
-    const tree = el('div', { class: 'horse-tree' }, HORSEMAN_TREE.map(([row, skills]) =>
-      el('div', { class: 'grid g5', data: { horseRow: String(row) } }, skills.map(([id, upgradable]) => {
-        const sel = trackedSelect(STATES.filter(([v]) => upgradable || v[0] !== '2').map(([v, t]) => option(v, t)), stateOf(id),
-          { data: { role: 'horse-skill', skill: id } });
-        sel.title = `${id} — row ${row} of the horseman tree${h.target === id ? ' (goal in progress in-game)' : ''}`;
-        // one skill in use per row
-        sel.addEventListener('change', () => {
-          if (!sel.value.endsWith('a')) return;
-          for (const o of sel.closest('[data-horse-row]').querySelectorAll('select')) if (o !== sel && o.value.endsWith('a')) o.value = o.value[0];
-        });
-        return field(`${skillName(id)}${h.target === id ? ' ◎' : ''}`, sel);
-      }))));
-    const treeNote = el('p', { class: 'muted small', text: 'Horseman skills, one row per tier; one skill is in use per row. In-game a row opens once the row above has an unlocked skill. ◎ marks the goal currently in progress.' });
-    const showTree = () => { tree.hidden = treeNote.hidden = !horse.value; };
+    // Horseman tree as pills: a pill is an unlocked skill (as if its goal had
+    // been completed), ★ marks it upgraded. Which skill is in use per tier is
+    // kept; a tier without one gets its first unlocked skill.
+    const tierOf = Object.fromEntries(HORSEMAN_TREE.flatMap(([row, skills]) => skills.map(([id]) => [id, row])));
+    const pathOf = Object.fromEntries(HORSEMAN_TREE.flatMap(([, skills]) => skills.map(([id, , path]) => [id, path])));
+    const upgradable = new Set(HORSEMAN_TREE.flatMap(([, skills]) => skills.filter(([, up]) => up).map(([id]) => id)));
+    const tree = el('div', { class: 'horse-tree' }, chipEditor({
+      items: (h.unlocked || []).map(id => ({ id })),
+      // one picker group per specialisation path (a column of the tree), then the final skill
+      groups: [...new Set(HORSEMAN_TREE.flatMap(([, skills]) => skills.map(([, , path]) => path)))].map(path =>
+        [path ? `${className(path)} path` : 'Final skill', HORSEMAN_TREE.flatMap(([, skills]) => skills.filter(([, , p]) => p === path).map(([id]) => id))]),
+      label: id => `${skillName(id)}${h.target === id ? ' ◎' : ''}`,
+      hint: id => [tierOf[id] ? `Tier ${tierOf[id]}` : '', (h.active || []).includes(id) ? 'in use' : ''].filter(Boolean).join(' · '),
+      title: id => [pathOf[id] ? `${className(pathOf[id])} path` : 'Final skill', `tier ${tierOf[id]}`, (h.active || []).includes(id) ? 'in use' : ''].filter(Boolean).join(' · '),
+      role: 'horse-skill', placeholder: 'Unlock a horseman skill…', onChange: () => this.changed(),
+      star: { on: id => (c.skillLevels[id] ?? 1) >= 2, allowed: id => upgradable.has(id), title: 'Upgraded (the skill\'s second goal)' },
+    }));
+    const treeNote = el('p', { class: 'muted small', text: 'Each pill is an unlocked skill; ★ upgrades it. Goals are skipped. Skills are grouped by path (Hussar, Dragoon, Cuirassier…): a path is a column of the tree, and you pick which path\'s skill is in use per tier in-game. The Black Knight and Mad Noble paths need their story unlock. ◎ marks the goal in progress.' });
+    const treeOff = el('p', { class: 'muted small', text: 'Switch Horseman on to edit its skill tree.' });
+    const showTree = () => { tree.hidden = treeNote.hidden = !horse.value; treeOff.hidden = !!horse.value; };
     showTree();
     horse.addEventListener('change', () => { showTree(); this.refreshSlotPickers(); });
-    return this.section('Subclasses', el('div', { class: 'grid g4' }, field('Lycanthrope', wolf), field('Horseman', horse)), tree, treeNote);
+    const panel = (name, ctrl, desc, ...body) => el('div', { class: 'subclass' },
+      el('label', { class: 'subclass-head' }, el('span', { class: 'subclass-name', text: name }), ctrl, el('span', { class: 'hint', text: desc })), body);
+    return this.section('Subclasses',
+      panel('Lycanthrope', wolf, 'Form the unit can turn into', el('div', { class: 'subclass-extra' }, el('span', { class: 'field-label', text: 'Injection' }), inject)),
+      panel('Horseman', horse, h.obj && horseBlock ? "Can't be removed while a goal is running" : 'Mounted class (Knights of Fardensa)', tree, treeNote, treeOff));
   }
 
   renderProgress() {
@@ -502,11 +512,21 @@ export class UnitCard extends HTMLElement {
     const rank = changedValue(q('rank')[0]); if (rank !== undefined) set('rank', Number(rank));
     const wolf = q('werewolf')[0]; const wv = wolf && changedValue(wolf); if (wv !== undefined && wv !== false) set('werewolf', wv);
     const horse = q('horseman')[0]; const hv = horse && changedValue(horse); if (hv !== undefined && hv !== false) set('horseman', hv === '1');
-    const hs = q('horse-skill');
-    if (horse?.value && hs.some(s => changedValue(s) !== undefined)) set('horsemanSkills', {
-      levels: Object.fromEntries(hs.map(s => [s.dataset.skill, Number(s.value[0])])),
-      active: hs.filter(s => s.value.endsWith('a')).map(s => s.dataset.skill),
-    });
+    const inj = q('injection')[0]; const iv = inj && wolf?.value ? changedValue(inj) : undefined; if (iv !== undefined && iv !== false) set('injection', iv);
+    const hChips = [...this.querySelectorAll('[data-chips="horse-skill"] .chip')];
+    if (horse?.value && hChips.some(ch => ch.dataset.mode !== 'existing' || ch.dataset.star !== ch.dataset.starOrig)) {
+      const kept = hChips.filter(ch => ch.dataset.mode !== 'remove');
+      const levels = Object.fromEntries(HORSEMAN_TREE.flatMap(([, skills]) => skills.map(([id]) => [id, 0])));
+      for (const ch of hChips) levels[ch.dataset.id] = ch.dataset.mode === 'remove' ? 0 : ch.dataset.star === '1' ? 2 : 1;
+      // keep the skills in use; a tier left without one takes its first unlocked skill
+      const ids = kept.map(ch => ch.dataset.id);
+      const active = (c.sub.horseman.active || []).filter(id => ids.includes(id));
+      for (const [, skills] of HORSEMAN_TREE) {
+        const row = skills.map(([id]) => id);
+        if (!active.some(id => row.includes(id))) { const first = ids.find(id => row.includes(id)); if (first) active.push(first); }
+      }
+      set('horsemanSkills', { levels, active });
+    }
     const pers = q('personality')[0]; const pv = pers && changedValue(pers); if (pv) set('personality', pv);
     const ti = q('title')[0]; const tv = ti && changedValue(ti); if (tv !== undefined) set('title', tv || null);
 

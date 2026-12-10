@@ -22,8 +22,9 @@ Feature requests that weren't implemented yet because they can't be verified wit
 
 ## Subclasses (Knights of Fardensa)
 - The editor toggles the Horseman class and the lycanthrope form (`UnitClassesData.horseman` / `.werewolf`), writing what `st.Unit.ensureHorseman` / `ensureWerewolfClass` create. Neither has been loaded back into the game yet — confirm in-game.
-- Horseman: party members stay `Horseman`; the tier-1 classes (Hussard, Dragoon, Cuirassier, DarkKnight, InsaneNoble) only contribute rows to its tree. The editor sets `unlockedSkills` / `activeSkills` and the upgrade level (`Unit.skillLevels[skill] = 2`), as `ClassProgressGoals.onGoalComplete` does. A running goal (`selectedSkill` / `currentGoal`) is left untouched, and `mount` / `lastMount` are not editable. Upgrades and a mounted unit are still unconfirmed against a real save.
+- Horseman: party members stay `Horseman`; the tier-1 classes (Hussard, Dragoon, Cuirassier, DarkKnight, InsaneNoble) are the tree's paths (columns; goal ids are `HorsemanSkilltree<row><column>`), not classes a unit switches to. DarkKnight and InsaneNoble need the `Gosenberg3` game feature. The editor sets `unlockedSkills` / `activeSkills` and the upgrade level (`Unit.skillLevels[skill] = 2`), as `ClassProgressGoals.onGoalComplete` does. A running goal (`selectedSkill` / `currentGoal`) is left untouched, and `mount` / `lastMount` are not editable. Upgrades and a mounted unit are still unconfirmed against a real save.
 - Lycanthropy: curing in-game also drops werewolf skills, injections and the `WerewolfEasyTransform` trait; the editor only removes the class data, the gene status, `WerewolfTransformed` and the `Werewolf` trait.
+- Lycanthropes have no tree: a form's skills are fixed by its class, and it shares the base class's XP progress. The one editable extra is the injection (a status of type WerewolfInjection: PackInstinct, CorrosiveBite, Infecting, Metabolic); the editor sets it from the Lycanthrope panel.
 - The plagued class (`UnitClassesData.plagued`) is not handled.
 - Horses are not listed as party units.
 

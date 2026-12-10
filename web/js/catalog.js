@@ -443,7 +443,7 @@ export function itemCategory(kind) {
 
 // Personal titles ("the Pigs Bane"): the unit's title field holds the id of
 // the counter that grants it.
-export { TITLES, HORSEMAN_TREE } from './gamedata.js';
+export { TITLES, HORSEMAN_TREE, WEREWOLF_INJECTIONS } from './gamedata.js';
 import { TITLES as _TITLES } from './gamedata.js';
 export const titleText = (id, woman = false) => {
   const t = _TITLES.find(x => x.id === id);

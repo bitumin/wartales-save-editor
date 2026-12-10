@@ -3,7 +3,9 @@
 // defined, and removal safety decided from actual references.
 
 import { readVarint, tryReadString } from '../codec.js';
-import { EQUIPMENT_SLOT_NAMES, FLAG_PRISONER, UNIT_FLAG_BITS, UNIT_RANK_NAMES } from '../catalog.js';
+import { EQUIPMENT_SLOT_NAMES, FLAG_PRISONER, UNIT_FLAG_BITS, UNIT_RANK_NAMES, WEREWOLF_INJECTIONS } from '../catalog.js';
+
+const INJECTIONS = new Set(WEREWOLF_INJECTIONS.map(([id]) => id));
 
 const FLAG_PLAYER_UNIT = 1 << UNIT_FLAG_BITS.PlayerUnit;
 const FLAG_DEAD = 1 << UNIT_FLAG_BITS.Dead;
@@ -176,6 +178,7 @@ function unitComp(m, u, rosterItem, idx) {
   c.horseman = horseman ? { kind: str(m, fieldOff(horseman, 'kind')) || '' } : null;
   c.sub = classes ? subclassesOf(m, classes) : null;
   c.werewolf = !!c.sub?.werewolf.kind;
+  c.injection = null;                                         // set below, once statuses are read
   // skillLevels: skill → level, only for upgraded skills (a skill is level 1 otherwise).
   c.skillLevels_off = F('skillLevels') ?? null; c.skillLevels_end_off = fieldEnd(u, 'skillLevels');
   c.skillLevels = c.skillLevels_off == null ? {} : skillLevelsOf(m, c.skillLevels_off);
@@ -183,6 +186,8 @@ function unitComp(m, u, rosterItem, idx) {
   c.statuses = c.status_off == null ? [] : refArray(m, c.status_off).items.map(it => ({
     kind: it.obj ? str(m, fieldOff(it.obj, 'kind')) : null, start_off: it.start, next_off: it.end, isRef: !it.def,
   }));
+  // A lycanthrope's injection: the one status of type WerewolfInjection it carries.
+  c.injection = c.statuses.find(s => INJECTIONS.has(s.kind))?.kind ?? null;
   c.flags_off = F('flags');
   let fe; [c.flags, fe] = readVarint(m.body, c.flags_off);
   c.flags_width = fe - c.flags_off;

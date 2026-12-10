@@ -22,7 +22,7 @@
 // }
 
 import { pack, setVarint, unpack } from '../codec.js';
-import { RESOURCE_LABEL, UNIT_RANK_NAMES, itemSubclassFor } from '../catalog.js';
+import { RESOURCE_LABEL, UNIT_RANK_NAMES, WEREWOLF_INJECTIONS, itemSubclassFor } from '../catalog.js';
 import { buildModel } from './model.js';
 import {
   clearSlot, encodeSlotEntry, fillSlot, findInventory, findResources, nextUid, patchSlotQty, stackFor,
@@ -169,6 +169,18 @@ export function applyEdits(srcBody, edits, srcHeader = null) {
         const hasTrait = U().post.traits.some(t => t.trait_kind === 'Werewolf');
         if (want && !hasTrait) step(() => addTrait(body, U(), 'Werewolf'), r => `${P}: trait Werewolf added (uid ${r.uid})`);
         if (!want && hasTrait) step(() => removeTrait(body, U(), 'Werewolf'), `${P}: trait Werewolf removed`);
+      }
+    }
+    // Injection: one status of its kind at a time; a unit that is no longer a
+    // lycanthrope loses it (as the game's cure does).
+    if (cp.injection !== undefined || (cp.werewolf !== undefined && !cp.werewolf)) {
+      const all = WEREWOLF_INJECTIONS.map(([id]) => id);
+      const want = U().sub?.werewolf.kind ? (cp.injection !== undefined ? cp.injection || null : U().injection) : null;
+      if (want && !all.includes(want)) err(`${P}: '${want}' is not an injection`);
+      else {
+        if (cp.injection && !U().sub?.werewolf.kind) err(`${P}: an injection needs a lycanthrope`);
+        for (const k of U().statuses.map(s => s.kind).filter(k => all.includes(k) && k !== want)) step(() => removeStatus(body, U(), k), `${P}: injection ${k} removed`);
+        if (want && !U().statuses.some(s => s.kind === want)) step(() => addStatus(body, U(), want), r => `${P}: injection ${want} added (uid ${r.uid})`);
       }
     }
     if (cp.horseman !== undefined) {
@@ -375,6 +387,7 @@ export async function packAndVerify(state, body, edits, placements = [], header 
       check((rt.sub.werewolf.kind ?? null) === want, `${P}.lycanthropy: ${rt.sub.werewolf.kind ?? 'none'}`, want ?? 'none');
       if (want) check(rt.statuses.some(s => s.kind === WEREWOLF_GENES[want]) && rt.post.traits.some(t => t.trait_kind === 'Werewolf'), `${P}: lycanthrope gene and trait present`);
     }
+    if (cp.injection !== undefined && rt.sub?.werewolf.kind) check((rt.injection ?? null) === (cp.injection || null), `${P}.injection: ${rt.injection ?? 'none'}`, cp.injection || 'none');
     if (cp.horseman !== undefined && rt.sub) check(!!rt.sub.horseman.obj === cp.horseman, `${P}: horseman class ${rt.sub.horseman.obj ? `present (${rt.sub.horseman.kind})` : 'absent'}`);
     if (cp.horsemanSkills && rt.sub?.horseman.obj) {
       const h = rt.sub.horseman, { levels, active } = cp.horsemanSkills;

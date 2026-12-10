@@ -214,17 +214,28 @@ export const CLASS_TREES = ${JSON.stringify(classTrees)};
 // class id → weapon types it can wield.
 export const CLASS_WEAPONS = ${JSON.stringify(classWeapons)};
 // The horseman skill tree: every class skill unlocked through a HorsemanSkilltree
-// goal, by row (minLevel). [row, [[skill, upgradable], …]]; a skill is
-// upgradable when it has a second-level goal.
+// goal, by row (minLevel). [row, [[skill, upgradable, path], …]]; a skill is
+// upgradable when it has a second-level goal. The path is the specialisation
+// class of its tree column (HorsemanSkilltree<row><column>: the class whose
+// own skill opens that column), null for the final skill.
 export const HORSEMAN_TREE = ${JSON.stringify((() => {
-  const rows = new Map();
+  const rows = new Map(), found = [], pathOfColumn = {};
   for (const c of sheet('unitClass')) for (const s of c.baseSkills || []) {
-    if (!(s.goals || []).some(g => /^HorsemanSkilltree/.test(g.goal))) continue;
+    const goal = (s.goals || []).map(g => /^HorsemanSkilltree(\d)(\d)?$/.exec(g.goal)).find(Boolean);
+    if (!goal) continue;
+    if (goal[1] === '1') pathOfColumn[goal[2]] = c.id;
+    found.push({ s, column: goal[2] });
+  }
+  for (const { s, column } of found.sort((a, b) => (a.column || '9').localeCompare(b.column || '9'))) {
     if (!rows.has(s.minLevel)) rows.set(s.minLevel, []);
-    rows.get(s.minLevel).push([s.skill, s.goals.some(g => g.lvl === 2)]);
+    rows.get(s.minLevel).push([s.skill, s.goals.some(g => g.lvl === 2), pathOfColumn[column] || null]);
   }
   return [...rows].sort(([a], [b]) => a - b);
 })())};
+// Lycanthrope injections: statuses of type WerewolfInjection (3), one at a
+// time per unit, each granting the skill it is named after. [status, name]
+export const WEREWOLF_INJECTIONS = ${JSON.stringify(sheet('status').filter(l => l.type === 3)
+  .map(l => [l.id, namesOf('status')[l.id] || skillNames[l.props?.skills?.[0]?.skill] || l.id]))};
 // Classes the game treats as animals (unitClass.props.isAnimal): they use the collar slots.
 export const ANIMAL_CLASSES = ${JSON.stringify(sheet('unitClass').filter(l => l.props?.isAnimal).map(l => l.id))};
 // class id → { attribute: [value at level 1, value at UP_VALUE_LEVEL_REF?, apBonus?] }.
