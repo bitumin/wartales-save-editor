@@ -203,7 +203,8 @@ export function applyEdits(srcBody, edits, srcHeader = null) {
       const old = U().flags;
       step(() => setUnitFlags(body, U(), cp.flags), `${P}.flags: ${hex(old)} → ${hex(cp.flags)}`);
     }
-    if (cp.personality != null && cp.personality !== U().personality) {
+    if (cp.personality != null && U().personality_off == null) err(`${P}.personality: this game version no longer stores a personality`);
+    else if (cp.personality != null && cp.personality !== U().personality) {
       const old = U().personality;
       step(() => setUnitPersonality(body, U(), cp.personality), `${P}.personality: ${old ?? '(none)'} → ${cp.personality}`);
     }
@@ -259,7 +260,7 @@ export function applyEdits(srcBody, edits, srcHeader = null) {
     const gear = subclass !== 'Item';
     const opts = gear ? { qty: 1, level: add.level ?? 1, quality: add.quality ?? 0 } : { qty: add.qty ?? 1 };
     const uid = nextUid(M());
-    if (step(() => fillSlot(body, s, encodeSlotEntry(uid, add.kind, subclass, opts)),
+    if (step(() => fillSlot(body, s, encodeSlotEntry(M(), uid, add.kind, subclass, opts)),
              `${add.kind}: added to ${add.inv} slot ${s.index + 1} (${gear ? `level ${opts.level}, quality ${opts.quality}` : `×${opts.qty}`}, uid ${uid})`))
       placements.push({ inv: add.inv, slot: s.index, kind: add.kind, ...opts });
   }

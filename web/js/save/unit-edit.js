@@ -6,7 +6,7 @@
 import {
   clidBytes, concatBytes, encodeString, encodeVarint, readVarint, setVarint, spliceBytes,
 } from '../codec.js';
-import { BASE_CLASS, PERSONALITY_VALUES, itemSubclassFor } from '../catalog.js';
+import { BASE_CLASS, PERSONALITY_VALUES, UNIT_RANK_NAMES, itemSubclassFor } from '../catalog.js';
 import { encodeNewItem, nextUid } from './inventory.js';
 import { LIMITS } from '../limits.js';
 import { fieldEnd, fieldOff, int, removalBlocker } from './model.js';
@@ -27,11 +27,16 @@ export function patchCompanionInt(body, comp, field, newVal) {
   const range = UNIT_INT_FIELDS[field];
   if (!range) return { ok: false, reason: `${comp.name}: unknown field ${field}` };
   if (!inRange(newVal, range)) return { ok: false, reason: `${comp.name}.${field}: ${newVal} out of range` };
+  if (comp[`${field}_off`] == null) return { ok: false, reason: `${comp.name}.${field}: not located` };
   return { ok: true, body: setVarint(body, comp[`${field}_off`], comp[field], newVal) };
 }
 
 export function patchCompanionRank(body, comp, newRank) {
   if (!inRange(newRank, [0, 3])) return { ok: false, reason: `${comp.name}.rank: ${newRank} out of range` };
+  if (comp.rank_isString) {
+    const name = newRank === 0 ? null : UNIT_RANK_NAMES[newRank];
+    return { ok: true, body: spliceBytes(body, comp.rank_off, comp.rank_off + encodeString(comp.rank_raw).length, encodeString(name)) };
+  }
   body[comp.rank_off] = newRank;
   return { ok: true };
 }
@@ -55,6 +60,7 @@ function setStringField(body, comp, key, value) {
 
 export function setUnitPersonality(body, comp, value) {
   if (!PERSONALITY_VALUES.includes(value)) throw new Error(`unknown personality '${value}'`);
+  if (comp.personality_off == null) throw new Error(`${comp.name}: this game version has no personality field`);
   return setStringField(body, comp, 'personality', value);
 }
 
@@ -90,36 +96,41 @@ export function setUpgradeTotal(body, comp, attr, total) {
   return rewriteUpgrades(body, comp, total === 0 ? others : [...others, { a: attr, base: true, v: total }]);
 }
 
-// learntSkills — PArray<String> right after upgrades. Rewritten whole.
+// learntSkills — PArray<String>. Rewritten whole.
 export function setLearntSkills(body, comp, skills) {
-  if (comp.upgrades_end_off == null || comp.skills_end_off == null)
+  if (comp.skills_off == null || comp.skills_end_off == null)
     throw new Error(`${comp.name}: learnt skills not located`);
   if (skills.length > LIMITS.skillEntries) throw new Error(`${comp.name}: more than ${LIMITS.skillEntries} skills`);
   const bad = skills.find(s => !looksLikeSkill(s));
   if (bad) throw new Error(`${comp.name}: '${bad}' is not a valid skill id`);
   const blob = concatBytes([encodeVarint(skills.length + 1), ...skills.map(encodeString)]);
-  return spliceBytes(body, comp.upgrades_end_off, comp.skills_end_off, blob);
+  return spliceBytes(body, comp.skills_off, comp.skills_end_off, blob);
 }
 
 // =========================================================
 //  RESET BUILD (in-game respec)
 // =========================================================
 // Refund usedAp + usedUpg into aptitude, zero both counters, wipe upgrades
-// and learntSkills. aptitude / usedAptitudePoints / usedUpgrades come after
-// the upgrades and learntSkills fields, so they're rewritten first (later
-// offsets) and the earlier lists spliced last. The refund is skipped when the
-// new aptitude would leave the game's range.
+// and learntSkills. Where these fields sit differs between game versions
+// (usedUpgrades moved out of st.Unit in 1.0.49836), so the changes are
+// collected and spliced from the highest offset down. The refund is skipped
+// when the new aptitude would leave the game's range.
 export function resetCompanionBuild(body, comp) {
   const refund = comp.usedAp + comp.usedUpg;
   const newAp = comp.ap + refund;
   const refundSkipped = refund > 0 && !inRange(newAp, LIMITS.unitAptitude);
-  body = setVarint(body, comp.usedUpg_off, comp.usedUpg, 0);
-  body = setVarint(body, comp.usedAp_off, comp.usedAp, 0);
-  if (refund && !refundSkipped) body = setVarint(body, comp.ap_off, comp.ap, newAp);
-  return {
-    body: spliceBytes(body, comp.upgrades_lp1_off, comp.skills_end_off, new Uint8Array([0x01, 0x01])),
-    refund, refundSkipped, newAp: refundSkipped ? comp.ap : newAp,
-  };
+  const num = (off, old, val) => [off, off + encodeVarint(old).length, encodeVarint(val)];
+  const empty = new Uint8Array([0x01]);
+  const changes = [
+    num(comp.usedUpg_off, comp.usedUpg, 0),
+    num(comp.usedAp_off, comp.usedAp, 0),
+    [comp.upgrades_lp1_off, comp.upgrades_end_off, empty],
+    [comp.skills_off, comp.skills_end_off, empty],
+  ];
+  if (changes.some(([a, b]) => a == null || b == null)) throw new Error(`${comp.name}: build fields not located`);
+  if (refund && !refundSkipped) changes.push(num(comp.ap_off, comp.ap, newAp));
+  for (const [a, b, bytes] of changes.sort((x, y) => y[0] - x[0])) body = spliceBytes(body, a, b, bytes);
+  return { body, refund, refundSkipped, newAp: refundSkipped ? comp.ap : newAp };
 }
 
 export const baseClassOf = kind => BASE_CLASS.get(kind);
@@ -128,7 +139,7 @@ export const baseClassOf = kind => BASE_CLASS.get(kind);
 // so earlier offsets stay valid). Returns what was cleared and what was kept.
 export function clearCompanionEquipment(body, comp) {
   const cleared = [], kept = [];
-  for (const sl of [...comp.slots].reverse()) {
+  for (const sl of [...comp.slots].sort((a, b) => b.start_off - a.start_off)) {
     if (sl.kind !== 'new') continue;
     if (slotBlocked(comp, sl)) { kept.unshift(sl.slot); continue; }
     body = spliceBytes(body, sl.start_off, sl.next_off, new Uint8Array([0x00]));
@@ -278,7 +289,7 @@ export function equipNewItem(body, comp, slotName, kind, { level = 1, quality = 
   const subclass = itemSubclassFor(kind);
   if (!subclass) throw new Error(`${kind}: this item kind can't be created`);
   const uid = nextUid(comp.model);
-  return { body: spliceBytes(body, s.start_off, s.next_off, encodeNewItem(uid, kind, subclass, { level, quality })), uid };
+  return { body: spliceBytes(body, s.start_off, s.next_off, encodeNewItem(comp.model, uid, kind, subclass, { level, quality })), uid };
 }
 
 // Why an equipped item can't be taken off, or null. A slot holding a bare

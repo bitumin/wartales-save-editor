@@ -37,7 +37,7 @@ tests/
   check-imports.mjs     every relative import / href resolves
 tools/
   extract-gamedata.mjs  regenerate web/js/gamedata.js from the game's res.pak
-  hlboot.mjs            HashLink bytecode reader (types, functions, opcodes)
+  hlboot.mjs            HashLink bytecode reader, HLB v4–v7 (types, functions, opcodes)
   hxbit-schema.mjs      extract serialization schemas from the bytecode
   hl-dis.mjs            disassemble one bytecode function
 ```
@@ -45,6 +45,8 @@ tools/
 ### How the save is read
 
 The decompressed save body is a standard [hxbit](https://github.com/HeapsIO/hxbit) save: an `HXS` header with a table of every class used, then the schemas of those classes (field names, types, and whether each class is final), then the object graph rooted at `st.GameState`. `save/hxbit.js` reads those embedded schemas and walks the whole graph, so every object's byte range and field offsets are known exactly. All sample saves are read to their last byte. `tools/hxbit-schema.mjs` extracts the same schemas from the game bytecode, for reference.
+
+Because the schemas travel with the save, saves from different game versions are read by the same code. Where the layout itself changed, the editor follows whichever one the save uses: since 1.0.49836 (Knights of Fardensa) a unit's class, level, XP and used upgrades live in `st.unit.UnitClassesData` → `base` → `_progress` instead of on `st.Unit`, `rank` is a string, `personality` and `overrideUnitClass` are gone, units have a `horseWeapon` slot, and gear carries `colorIndex` / `pattern`. New items are encoded field by field from the save's own schema for the item class.
 
 ### How edits are made safely
 

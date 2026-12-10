@@ -79,7 +79,8 @@ export class UnitCard extends HTMLElement {
     return el('div', { class: 'grid g4 identity' },
       el('label', { class: 'field span2' }, el('span', { class: 'field-label', text: 'Class' }), cls, note),
       field('Rank', trackedSelect(UNIT_RANK_NAMES.map((n, i) => option(String(i), n)), String(c.rank), { data: { role: 'rank' } })),
-      field('Personality', pers),
+      c.personality_off == null ? null : field('Personality', pers),
+      c.horseman ? field('Mounted class', el('span', { class: 'muted', text: className(c.horseman.kind), title: `${c.horseman.kind} — the unit's horseman class (not editable yet)` })) : null,
       el('label', { class: 'field span2' }, el('span', { class: 'field-label', text: 'Title' }), title));
   }
 
@@ -236,7 +237,7 @@ export class UnitCard extends HTMLElement {
   }
 
   filledSlotRow(s) {
-    const weapon = s.slot === 'weapon';
+    const weapon = s.slot === 'weapon';      // its options follow the class picked on this card
     const groups = itemOptionsFor(s.item_kind, s.slot, this.comp);
     const at = { level: s.level ?? 1, quality: s.quality ?? 0 };     // a swap keeps the slot's level and quality
     const kindOpts = { value: s.item_kind, label: `${SLOT_LABELS[s.slot]} item`, data: { role: 'equip-kind', slot: s.slot } };

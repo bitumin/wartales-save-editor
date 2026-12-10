@@ -1,4 +1,4 @@
-// Minimal HashLink bytecode (HLB v4/v5) reader: strings, types, globals,
+// Minimal HashLink bytecode (HLB v4–v7) reader: strings, types, globals,
 // natives and functions with decoded opcodes. Enough to inspect the game's
 // classes and the code hxbit generates for them.
 //
@@ -9,7 +9,7 @@ import fs from 'node:fs';
 export const K = {
   VOID: 0, UI8: 1, UI16: 2, I32: 3, I64: 4, F32: 5, F64: 6, BOOL: 7, BYTES: 8, DYN: 9,
   FUN: 10, OBJ: 11, ARRAY: 12, TYPE: 13, REF: 14, VIRTUAL: 15, DYNOBJ: 16, ABSTRACT: 17,
-  ENUM: 18, NULL: 19, METHOD: 20, STRUCT: 21, PACKED: 22,
+  ENUM: 18, NULL: 19, METHOD: 20, STRUCT: 21, PACKED: 22, GUID: 23,
 };
 
 // [name, nargs] in opcode order; -1 = variable layout.
@@ -53,7 +53,12 @@ export function readHlb(path) {
 
   if (buf.toString('latin1', 0, 3) !== 'HLB') throw new Error('not a HashLink bytecode file');
   const version = buf[3]; off = 4;
-  if (version < 4 || version > 5) throw new Error(`unsupported HLB version ${version}`);
+  if (version < 4 || version > 7) throw new Error(`unsupported HLB version ${version}`);
+  // v7: int32 file size + 16-byte build id.
+  if (version >= 7) {
+    if (i32() !== buf.length) throw new Error('truncated bytecode');
+    off += 16;
+  }
   const flags = idx(), hasDebug = !!(flags & 1);
   const nints = idx(), nfloats = idx(), nstrings = idx(), nbytes = version >= 5 ? idx() : 0;
   const ntypes = idx(), nglobals = idx(), nnatives = idx(), nfunctions = idx(), nconstants = idx();
@@ -92,7 +97,11 @@ export function readHlb(path) {
     } else if (kind === K.ENUM) {
       ty.name = strings[idx()]; ty.global = idx();
       const nc = idx(); ty.constructs = [];
-      for (let i = 0; i < nc; i++) { const name = strings[idx()]; const np = idx(); const params = []; for (let j = 0; j < np; j++) params.push(idx()); ty.constructs.push({ name, params }); }
+      for (let i = 0; i < nc; i++) { const name = strings[idx()]; const np = idx(); const params = []; for (let j = 0; j < np; j++) params.push(idx());
+        const pnames = [];                                    // v7: parameter names (index + 1, 0 = none)
+        if (version >= 7) for (let j = 0; j < np; j++) { const k = idx(); pnames.push(k ? strings[k - 1] : null); }
+        ty.constructs.push({ name, params, pnames });
+      }
     }
     types.push(ty);
   }
@@ -126,6 +135,7 @@ export function readHlb(path) {
       }
       f.ops.push(op);
     }
+    if (version >= 7) { const k = idx(); if (k > 0) f.lname = strings[k - 1]; }   // local function name
     if (hasDebug) {
       // Debug line info (compressed, one entry per op) — skipped.
       let n = 0;
@@ -136,7 +146,7 @@ export function readHlb(path) {
         else if (c & 4) { n++; }
         else { u8(); u8(); n++; }
       }
-      if (version >= 3) { const na = idx(); for (let a = 0; a < na; a++) { idx(); idx(); } }
+      if (version >= 3) { const na = idx(); for (let a = 0; a < na; a++) { idx(); idx(); if (version >= 6) idx(); } }
     }
     functions.push(f);
   }

@@ -17,8 +17,12 @@ Feature requests that weren't implemented yet because they can't be verified wit
 
 ## Change a prisoner's class tree
 - Each class's skill tree is `unitClass.baseSkills` in `data.cdb` (now in `gamedata.js` as `CLASS_TREES`), so the tree should follow the unit's `kind`. Yet changing a prisoner's class reportedly keeps the old tree.
-- Candidates: `overrideUnitClass` (the string just before `upgrades`; it's `null` on every prisoner seen so far and `''` on recruits, which may matter), or a flag such as `FixedClass` (bit 4) / `AllowInvertClass` (bit 12).
+- Candidates: `overrideUnitClass` (saves before 1.0.49836 only — the field was removed; it's `null` on every prisoner seen so far and `''` on recruits, which may matter), or a flag such as `FixedClass` (bit 4) / `AllowInvertClass` (bit 12).
 - Next step, with in-game testing: on a prisoner, (1) clear `FixedClass`, (2) set `overrideUnitClass` from `null` to `''` like recruits, and see which one makes the new tree appear. Both are cheap to expose once confirmed.
+
+## Horseman class (Knights of Fardensa)
+- A mounted unit has `UnitClassesData.horseman` (`UnitClassDataHorseman`: `kind`, `mount`, `lastMount`, and a goal-based `ClassProgressGoals` with `unlockedSkills` / `activeSkills` / `selectedSkill` / `currentGoal`). The editor shows the mounted class and edits the `horseWeapon` slot, but doesn't change the horseman class or its skills: no sample save has a mounted party member yet.
+- Horses (`st.player.HorseManager`, war horse units and their armour / saddle / collar) aren't listed as party units.
 
 ## Smaller follow-ups
 - Extra equipment slots `trinket2` / `trinket3` are never filled in the sample saves, so which items they accept is unknown and the editor doesn't offer equipping them.

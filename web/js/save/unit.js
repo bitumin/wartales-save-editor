@@ -3,12 +3,12 @@
 // defined, and removal safety decided from actual references.
 
 import { readVarint, tryReadString } from '../codec.js';
-import { EQUIPMENT_SLOT_NAMES, FLAG_PRISONER, UNIT_FLAG_BITS } from '../catalog.js';
+import { EQUIPMENT_SLOT_NAMES, FLAG_PRISONER, UNIT_FLAG_BITS, UNIT_RANK_NAMES } from '../catalog.js';
 
 const FLAG_PLAYER_UNIT = 1 << UNIT_FLAG_BITS.PlayerUnit;
 const FLAG_DEAD = 1 << UNIT_FLAG_BITS.Dead;
 import {
-  buildModel, directIn, field, fieldEnd, fieldOff, int, objectsIn, refArray, refAt, removalBlocker, str,
+  buildModel, directIn, field, fieldEnd, fieldOff, fieldType, int, objectsIn, refArray, refAt, removalBlocker, str,
 } from './model.js';
 
 export const UNIT_TRAIT_CLID = 'ff75';                          // st.UnitTrait
@@ -30,6 +30,26 @@ export const sumUpgrades = (comp, attr) =>
 
 // unit field → comp key for the scalar progression fields
 const INTS = { level: 'level', aptitudePoints: 'ap', usedAptitudePoints: 'usedAp', usedUpgrades: 'usedUpg', xp: 'xp' };
+
+// Since 1.0.49836 a unit's class and its progression live outside st.Unit:
+// st.unit.UnitClassesData (one per unit, held in Unit.systemData) → base
+// (UnitClassDataBase: kind) → _progress (ClassProgressXP: xp, level,
+// usedUpgrades). Returns { kindHolder, progress } for a unit — the unit
+// itself for both in older saves.
+function classDataOf(m, u) {
+  if (fieldOff(u, 'kind') != null) return { kindHolder: u, progress: u };
+  if (!m.classData) {
+    m.classData = new Map();
+    for (const cd of m.byClass.get('st.unit.UnitClassesData') || []) {
+      const unit = refAt(m, fieldOff(cd, 'unit')).uid;
+      const base = refAt(m, fieldOff(cd, 'base')).obj;
+      if (!unit || !base) continue;
+      const horse = fieldOff(cd, 'horseman') != null ? refAt(m, fieldOff(cd, 'horseman')).obj : null;
+      m.classData.set(unit, { kindHolder: base, progress: refAt(m, fieldOff(base, '_progress')).obj, horseman: horse });
+    }
+  }
+  return m.classData.get(u.uid) || { kindHolder: null, progress: null };
+}
 
 function item(m, slotName, start, end) {
   const r = refAt(m, start);
@@ -106,19 +126,34 @@ function unitComp(m, u, rosterItem, idx) {
   c.name = str(m, F('name'));
   c.name_off = F('name');
   c.woman = m.body[F('woman')] === 1;
-  c.kind_off = F('kind'); c.kind = str(m, c.kind_off) || ''; c.kind_end_off = F('flags');
+  const { kindHolder, progress, horseman } = classDataOf(m, u);
+  if (!kindHolder) throw new Error(`unit ${c.name} (#${u.uid}) has no class data`);
+  c.kind_off = fieldOff(kindHolder, 'kind'); c.kind = str(m, c.kind_off) || ''; c.kind_end_off = fieldEnd(kindHolder, 'kind');
+  // Mounted class (Knights of Fardensa), when the unit has one; shown, not edited.
+  c.horseman = horseman ? { kind: str(m, fieldOff(horseman, 'kind')) || '' } : null;
   c.flags_off = F('flags');
   let fe; [c.flags, fe] = readVarint(m.body, c.flags_off);
   c.flags_width = fe - c.flags_off;
   c.is_prisoner = !!(c.flags & FLAG_PRISONER);
-  c.overrideUnitClass_off = F('overrideUnitClass');
-  c.overrideUnitClass = str(m, c.overrideUnitClass_off);
-  c.upgrades_lp1_off = F('upgrades'); c.upgrades_end_off = F('learntSkills');
+  c.overrideUnitClass_off = F('overrideUnitClass') ?? null;
+  c.overrideUnitClass = c.overrideUnitClass_off == null ? null : str(m, c.overrideUnitClass_off);
+  c.upgrades_lp1_off = F('upgrades'); c.upgrades_end_off = fieldEnd(u, 'upgrades');
   c.upgrades = upgradesOf(m, c.upgrades_lp1_off);
-  c.learntSkills = stringsOf(m, F('learntSkills')); c.skills_end_off = F('status');
-  for (const [f, k] of Object.entries(INTS)) { c[`${k}_off`] = F(f); c[k] = int(m, F(f)); }
-  c.rank_off = F('rank'); c.rank = m.body[c.rank_off];
-  c.slots = EQUIPMENT_SLOT_NAMES.map(s => item(m, s, F(s), fieldEnd(u, s)));
+  c.skills_off = F('learntSkills'); c.skills_end_off = fieldEnd(u, 'learntSkills');
+  c.learntSkills = stringsOf(m, c.skills_off);
+  for (const [f, k] of Object.entries(INTS)) {
+    const off = F(f) ?? (progress ? fieldOff(progress, f) : null);
+    c[`${k}_off`] = off ?? null; c[k] = off == null ? null : int(m, off);
+  }
+  // rank: index into UNIT_RANK_NAMES. Older saves store the enum byte, newer
+  // ones the name; a name the editor doesn't know is kept as rank_raw.
+  c.rank_off = F('rank');
+  c.rank_isString = fieldType(m, u, 'rank')?.t === 'PString';
+  if (c.rank_isString) {
+    c.rank_raw = str(m, c.rank_off);
+    c.rank = c.rank_raw == null ? 0 : UNIT_RANK_NAMES.indexOf(c.rank_raw);
+  } else c.rank = m.body[c.rank_off];
+  c.slots = EQUIPMENT_SLOT_NAMES.filter(s => F(s) != null).map(s => item(m, s, F(s), fieldEnd(u, s)));
   const { traits, count } = traitsOf(m, u);
   c.post = {
     partial: false, traits, declaredTraits: count,
@@ -134,7 +169,8 @@ function unitComp(m, u, rosterItem, idx) {
   c.job_uid = job.uid; c.job_obj = job.obj;
   c.job = job.obj ? str(m, fieldOff(job.obj, 'kind')) : null;
   c.title_off = F('title'); c.title = str(m, c.title_off);
-  c.personality_off = F('personality'); c.personality = str(m, c.personality_off);
+  c.personality_off = F('personality') ?? null;
+  c.personality = c.personality_off == null ? null : str(m, c.personality_off);
   return c;
 }
 

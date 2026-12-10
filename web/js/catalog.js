@@ -25,7 +25,8 @@ export const BASE_STATS = [
 ];
 export const BASE_STAT_LABEL = Object.fromEntries(BASE_STATS);
 
-// enum<st.UnitRank>
+// st.Unit.rank: enum<st.UnitRank> (index + 1 on disk) before 1.0.49836, the
+// constructor's name as a string since.
 export const UNIT_RANK_NAMES = ['null', 'None', 'Lieutenant', 'Captain'];
 
 // Attribute names accepted inside st.Unit.upgrades (parser sanity check).
@@ -46,18 +47,19 @@ export const UNIT_FLAG_BITS = {
   WasCaptured: 13, SportTeam: 14, UseSecondaryWeapon: 15, PlayerUnit: 16,
   HideHelmet: 17, HideBackpack: 18, Recruitable: 19, SpecialUnit: 20,
   AssignedToContextualTool: 21, CampReserve: 22, IsPatroller: 23,
+  FromGuardCulprit: 24, HideArmor: 25,
 };
 export const UNIT_FLAG_NAMES = Object.keys(UNIT_FLAG_BITS)
   .sort((a, b) => UNIT_FLAG_BITS[a] - UNIT_FLAG_BITS[b]);
-export const KNOWN_FLAGS_MASK = (1 << UNIT_FLAG_NAMES.length) - 1;   // 0xFFFFFF
+export const KNOWN_FLAGS_MASK = (1 << UNIT_FLAG_NAMES.length) - 1;   // every named bit
 export const FLAG_PRISONER = 1 << UNIT_FLAG_BITS.Prisoner;
 
-// st.Unit.personality values.
+// st.Unit.personality values (the field was dropped in 1.0.49836).
 export const PERSONALITY_VALUES = ['PersOptimist', 'PersPragmatic', 'PersCompassionate',
   'PersAggressive', 'PersDefault', 'PersAnimal', 'PersLycan'];
 
 export const EQUIPMENT_SLOT_NAMES = [
-  'weapon','secondaryWeapon','left','armor','helmet',
+  'weapon','secondaryWeapon','horseWeapon','left','armor','helmet',
   'trinket0','trinket1','trinket2','trinket3',
 ];
 
@@ -324,6 +326,7 @@ export function maxValour(talents, leaders) {
 const SLOT_TYPES = {
   weapon: t => typeChain(t).includes('Weapon'),
   secondaryWeapon: t => typeChain(t).includes('Weapon'),
+  horseWeapon: t => typeChain(t).includes('Weapon'),
   left: t => t === 'Shield' || t === 'LeftHand',
   armor: t => itemFamily(t) === 'Armor',
   helmet: t => itemFamily(t) === 'Helmet',
@@ -343,7 +346,8 @@ function groupedItems(filter) {
 }
 // Weapon types a unit can put in a weapon slot: its class's weapons for the
 // main slot; for the second slot only the type of a learnt "Second Weapon"
-// skill (WeaponSwapSword → swords). null = slot can't take a weapon.
+// skill (WeaponSwapSword → swords); for the mounted slot the weapons of the
+// unit's horseman class (lances). null = slot can't take a weapon.
 const SWAP_TYPES = { Sword: 'Sword', Mace: 'Mace', Axe: 'Axe', Dagger: 'Dagger', Bow: 'Bow', Polearm: 'Polearm',
   Fist: 'FistWeapon', Crossbow: 'Crossbow', Censer: 'Censer' };
 export function weaponTypesFor(slot, unit) {
@@ -352,6 +356,7 @@ export function weaponTypesFor(slot, unit) {
     const t = (unit.learntSkills || []).map(s => /^WeaponSwap/.test(s) ? SWAP_TYPES[s.slice(10)] : null).filter(Boolean);
     return t.length ? t : null;
   }
+  if (slot === 'horseWeapon') return (unit.horseman && CLASS_WEAPONS[unit.horseman.kind]) || null;
   return null;
 }
 const weaponCache = new Map();
@@ -365,7 +370,7 @@ function weaponGroups(allowed) {
 const slotCache = new Map();
 export function itemsForSlot(slot, unit = null) {
   if (!SLOT_TYPES[slot]) return null;
-  if ((slot === 'weapon' || slot === 'secondaryWeapon') && unit) {
+  if ((slot === 'weapon' || slot === 'secondaryWeapon' || slot === 'horseWeapon') && unit) {
     const allowed = weaponTypesFor(slot, unit);
     return allowed ? weaponGroups(allowed) : null;
   }

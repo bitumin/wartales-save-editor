@@ -118,7 +118,7 @@ for (const f of files) {
     const cp = { key: c.key, name: c.name, label: c.name, ints: { level: nudge(c.level, 1, 15), xp: cross(c.xp) },
                  rank: c.rank === 3 ? 2 : 3, flags: c.flags ^ (1 << UNIT_FLAG_BITS.HideHelmet),
                  stats: { Strength: sumUpgrades(c, 'Strength') + 1 },
-                 personality: PERSONALITY_VALUES.find(p => p !== c.personality),
+                 ...(c.personality_off != null ? { personality: PERSONALITY_VALUES.find(p => p !== c.personality) } : {}),
                  title: c.title ? null : TITLES[i % TITLES.length] };
     const have = new Set(c.post.traits.map(t => t.trait_kind));
     cp.traitAdd = [allTraits.find(t => !have.has(t) && !/^Tavern/.test(t))];

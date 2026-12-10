@@ -104,25 +104,36 @@ export function patchSlotQty(body, slot, qty) {
 
 const SUBCLASS_CLID = Object.fromEntries([...ITEM_CLIDS].map(([hex, name]) => [name, hex]));
 
-// A fresh item as the game writes one: persist None, no flags, and the
-// subclass's default fields (no oils / sockets, uncoloured, no seal).
-export function encodeNewItem(uid, kind, subclass, { level = 1, quality = 0 } = {}) {
-  const head = [encodeVarint(uid), clidBytes(SUBCLASS_CLID[subclass]), new Uint8Array([0x01]), encodeString(kind), encodeVarint(0)];
-  const q = encodeVarint(quality), l = encodeVarint(level);
-  const armorTail = [encodeVarint(0), encodeVarint(1), encodeVarint(0), encodeVarint(-1)];   // damages, slots[], color, colorBottom
-  switch (subclass) {
-    case 'Item':   return concatBytes(head);
-    case 'Weapon': return concatBytes([...head, q, l, encodeVarint(1)]);                    // oils[]
-    case 'Armor':  return concatBytes([...head, q, l, ...armorTail]);
-    case 'Helmet': return concatBytes([...head, q, l, ...armorTail, encodeString(null)]);   // sealSrc
-    default: throw new Error(`can't create a ${subclass} item`);
+const ITEM_CLASS = { Item: 'st.Item', Weapon: 'st.item.Weapon', Armor: 'st.item.Armor', Helmet: 'st.item.Helmet' };
+
+// A fresh item as the game writes one, field by field in the order of the
+// save's own schema for the class (it differs between game versions):
+// persist None, no flags, and the subclass's defaults — no oils / sockets,
+// uncoloured (colour index -1), no pattern, no seal. A field this table
+// doesn't know stops the edit rather than guessing its bytes.
+export function encodeNewItem(m, uid, kind, subclass, { level = 1, quality = 0 } = {}) {
+  const schema = m.header.schemas.get(ITEM_CLASS[subclass]);
+  if (!schema) throw new Error(`can't create a ${subclass} item in this save`);
+  const defaults = {
+    persist: new Uint8Array([0x01]), kind: encodeString(kind), flags: encodeVarint(0),
+    quality: encodeVarint(quality), level: encodeVarint(level),
+    colorIndex: encodeVarint(-1), pattern: new Uint8Array([0x00]),
+    oils: encodeVarint(1),
+    damages: encodeVarint(0), slots: encodeVarint(1), color: encodeVarint(0), colorBottom: encodeVarint(-1),
+    sealSrc: encodeString(null),
+  };
+  const parts = [encodeVarint(uid), clidBytes(SUBCLASS_CLID[subclass])];
+  for (const f of schema.fields) {
+    if (!defaults[f.name]) throw new Error(`can't create a ${subclass} item: unknown field '${f.name}' in this game version`);
+    parts.push(defaults[f.name]);
   }
+  return concatBytes(parts);
 }
 
 // Filled inventory slot: null-bits 02 (item present), chk, count, item.
-export function encodeSlotEntry(uid, kind, subclass, { qty = 1, level, quality } = {}) {
+export function encodeSlotEntry(m, uid, kind, subclass, { qty = 1, level, quality } = {}) {
   return concatBytes([encodeVarint(2), encodeVarint(encodeResource(qty) | 0), encodeVarint(qty),
-                      encodeNewItem(uid, kind, subclass, { level, quality })]);
+                      encodeNewItem(m, uid, kind, subclass, { level, quality })]);
 }
 
 export function fillSlot(body, slot, entry) {

@@ -31,7 +31,7 @@ export function classGroups(current) {
 }
 
 export const SLOT_LABELS = {
-  weapon: 'Weapon', secondaryWeapon: 'Second weapon', left: 'Off-hand', armor: 'Armor', helmet: 'Helmet',
+  weapon: 'Weapon', secondaryWeapon: 'Second weapon', horseWeapon: 'Mounted weapon', left: 'Off-hand', armor: 'Armor', helmet: 'Helmet',
   trinket0: 'Backpack', trinket1: 'Belt', trinket2: 'Extra 1', trinket3: 'Extra 2',
 };
 
