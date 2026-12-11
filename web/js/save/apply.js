@@ -229,12 +229,20 @@ export function applyEdits(srcBody, edits, srcHeader = null) {
         }
       }
     }
+    // Upgraded skills (st.Unit.skillLevels): { skill: 1 | 2 }, level 1 being the default.
+    const applySkillLevels = () => {
+      for (const [s, lv] of Object.entries(cp.skillLevels || {})) {
+        const want = lv === 2 ? 2 : 1, old = U().skillLevels?.[s] ?? 1;
+        if (old !== want) step(() => setSkillLevel(body, U(), s, want), `${P}: ${s} level ${old} → ${want}`);
+      }
+    };
     if (cp.skillAdd?.length || cp.skillRemove?.length) {
       const drop = new Set(cp.skillRemove || []), have = U().learntSkills;
       const next = [...have.filter(s => !drop.has(s)), ...(cp.skillAdd || []).filter(s => !have.includes(s))];
       const parts = [...(cp.skillAdd || []).map(s => `+${s}`), ...(cp.skillRemove || []).map(s => `−${s}`)];
       step(() => setLearntSkills(body, U(), next), `${P}: learnt skills ${parts.join(', ')}`);
     }
+    applySkillLevels();
     for (const [slot, kind] of Object.entries(cp.equipKinds || {})) {
       const s = U().slots.find(x => x.slot === slot && x.kind === 'new');
       if (!s) { err(`${P}.${slot}: no item equipped`); continue; }
@@ -451,6 +459,7 @@ export async function packAndVerify(state, body, edits, placements = [], header 
     const skills = new Set(rt.learntSkills);
     for (const s of cp.skillAdd || []) check(skills.has(s), `${P}: skill ${s} learnt`);
     for (const s of cp.skillRemove || []) check(!skills.has(s), `${P}: skill ${s} gone`);
+    for (const [s, lv] of Object.entries(cp.skillLevels || {})) check((rt.skillLevels?.[s] ?? 1) === (lv === 2 ? 2 : 1), `${P}: skill ${s} ${lv === 2 ? 'upgraded' : 'not upgraded'}`);
   }
 
   for (const ip of edits.inventory) {

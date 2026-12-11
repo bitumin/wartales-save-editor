@@ -21,7 +21,19 @@ export function chipEditor({ items, groups, label, hint = () => '', role, max, p
   const chip = (id, mode, locked) => {
     const c = el('span', { class: `chip ${mode}`, data: { id, mode }, title: locked || titleFor(id) });
     c.append(label(id));
-    if (locked) { c.classList.add('locked'); c.append(el('span', { class: 'chip-lock', text: '🔒', 'aria-hidden': 'true' })); return c; }
+    const addStar = () => {
+      if (!star?.allowed(id)) return;
+      const on = mode === 'existing' && star.on(id);
+      const sb = el('button', { type: 'button', class: 'chip-star', text: '★', title: star.title });
+      // data-star-dirty marks a changed star, so the editor counts it as a pending edit
+      const paint = () => { sb.setAttribute('aria-pressed', c.dataset.star === '1' ? 'true' : 'false'); c.toggleAttribute('data-star-dirty', c.dataset.star !== c.dataset.starOrig); };
+      c.dataset.star = c.dataset.starOrig = on ? '1' : '0';
+      sb.addEventListener('click', () => { c.dataset.star = c.dataset.star === '1' ? '0' : '1'; paint(); onChange(); });
+      paint();
+      c.append(sb);
+    };
+    // A locked chip can't be removed, but can still be starred.
+    if (locked) { c.classList.add('locked'); addStar(); c.append(el('span', { class: 'chip-lock', text: '🔒', 'aria-hidden': 'true' })); return c; }
     const btn = el('button', { type: 'button', class: 'chip-x', text: '×' });
     const sync = () => {
       const m = c.dataset.mode;
@@ -35,15 +47,7 @@ export function chipEditor({ items, groups, label, hint = () => '', role, max, p
       onChange();
     });
     sync();
-    if (star?.allowed(id)) {
-      const on = mode === 'existing' && star.on(id);
-      const sb = el('button', { type: 'button', class: 'chip-star', text: '★', title: star.title });
-      const paint = () => { sb.setAttribute('aria-pressed', c.dataset.star === '1' ? 'true' : 'false'); };
-      c.dataset.star = c.dataset.starOrig = on ? '1' : '0';
-      sb.addEventListener('click', () => { c.dataset.star = c.dataset.star === '1' ? '0' : '1'; paint(); onChange(); });
-      paint();
-      c.append(sb);
-    }
+    addStar();
     c.append(btn);
     return c;
   };

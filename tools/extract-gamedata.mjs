@@ -209,6 +209,8 @@ export const ALL_TRAITS = ${JSON.stringify(sheet('trait').map(l => l.id))};
 export const ALL_CLASSES = ${JSON.stringify(sheet('unitClass').map(l => l.id))};
 // Skills that appear in any class tree: id → [name, passive (1) / active (0)].
 export const SKILLS = ${JSON.stringify(skills)};
+// Skills with a second level (skill.levels): the ones a unit can upgrade.
+export const UPGRADABLE_SKILLS = ${JSON.stringify(sheet('skill').filter(l => l.levels?.length).map(l => l.id))};
 // class id → [[skill id, unlock level], …]
 export const CLASS_TREES = ${JSON.stringify(classTrees)};
 // class id → weapon types it can wield.

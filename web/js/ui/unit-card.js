@@ -4,7 +4,7 @@
 import { el, option } from '../dom.js';
 import {
   ALL_TREE_SKILLS, BASE_STATS, FACTION_PASSIVE_GROUPS, PROFESSION_LIST, KNOWN_FLAGS_MASK, PERSONALITY_VALUES, RECRUITABLE_CLASSES, TITLES, titleText,
-  TRAIT_OPTIONS, HORSEMAN_TREE, WEREWOLF_INJECTIONS, UNIT_FLAG_BITS, UNIT_FLAG_NAMES, UNIT_RANK_NAMES, LEGACY_RANK_COUNT, isAnimalClass, classBaseStat, className, classTree,
+  TRAIT_OPTIONS, HORSEMAN_TREE, WEREWOLF_INJECTIONS, UPGRADABLE_SKILLS, UNIT_FLAG_BITS, UNIT_FLAG_NAMES, UNIT_RANK_NAMES, LEGACY_RANK_COUNT, isAnimalClass, classBaseStat, className, classTree,
   isPassiveSkill, isTwoHanded, itemFixedLevel, itemName, itemOptionsFor, itemSubclassFor, itemQualityMax, itemsForSlot, personalityName,
   skillName, traitName,
 } from '../catalog.js';
@@ -242,6 +242,15 @@ export class UnitCard extends HTMLElement {
     if (c.upgrades_lp1_off == null) return null;
     const tree = classTree(c.kind);
     const label = id => skillName(id);
+    // Skills the unit has without learning them: its own class's starting
+    // skills that can be upgraded (a specialisation's signature skill), and
+    // anything already upgraded that has no pill elsewhere. Shown locked, so
+    // they can be starred but not removed.
+    const upgradable = new Set(UPGRADABLE_SKILLS), horse = new Set(HORSEMAN_TREE.flatMap(([, skills]) => skills.map(([id]) => id)));
+    const granted = c.skillLevels ? [...new Set([
+      ...tree.filter(([id, lv]) => !lv && upgradable.has(id)).map(([id]) => id),
+      ...Object.keys(c.skillLevels).filter(id => c.skillLevels[id] >= 2),
+    ])].filter(id => !c.learntSkills.includes(id) && !horse.has(id)) : [];
     const hint = id => [isPassiveSkill(id) ? 'passive' : 'active', tree.find(([s]) => s === id)?.[1] != null ? `Lv ${tree.find(([s]) => s === id)[1]}` : ''].filter(Boolean).join(' · ');
     const groups = [
       tree.length ? [`${className(c.kind)} tree`, tree.map(([id]) => id)] : null,
@@ -249,9 +258,11 @@ export class UnitCard extends HTMLElement {
       ['All passive skills', ALL_TREE_SKILLS.filter(isPassiveSkill)],
       ...FACTION_PASSIVE_GROUPS,
     ].filter(Boolean);
-    return this.section(['Learnt skills', 'Includes faction passives (e.g. the Guard\'s Lawful Fervour). Skills from outside the unit\'s class tree are written as-is; check them in-game.'],
-      chipEditor({ items: c.learntSkills.map(id => ({ id })), groups, label, hint, role: 'skill',
-        max: LIMITS.skillEntries, placeholder: 'Learn a skill…', onChange: () => this.changed() }));
+    return this.section(['Learnt skills', '★ marks a skill upgraded (in-game that costs an item). Locked pills come with the class. Includes faction passives (e.g. the Guard\'s Lawful Fervour). Skills from outside the unit\'s class tree are written as-is; check them in-game.'],
+      chipEditor({ items: [...c.learntSkills.map(id => ({ id })), ...granted.map(id => ({ id, locked: `${skillName(id)} · ${id} — comes with the class, not the learnt list` }))],
+        groups, label, hint, role: 'skill',
+        max: LIMITS.skillEntries + granted.length, placeholder: 'Learn a skill…', onChange: () => this.changed(),
+        star: { on: id => (c.skillLevels?.[id] ?? 1) >= 2, allowed: id => upgradable.has(id) || (c.skillLevels?.[id] ?? 1) >= 2, title: 'Upgraded' } }));
   }
 
   renderEquipment() {
@@ -586,6 +597,14 @@ export class UnitCard extends HTMLElement {
       if (add.length) set(addKey, add);
       if (rm.length) set(removeKey, rm);
     }
+
+    // Stars on the skill pills: changed ones, starred new ones, and starred ones being removed.
+    const levels = {};
+    for (const ch of this.querySelectorAll('[data-chips="skill"] .chip[data-star]')) {
+      const on = ch.dataset.star === '1' && ch.dataset.mode !== 'remove';
+      if (on !== (ch.dataset.starOrig === '1')) levels[ch.dataset.id] = on ? 2 : 1;
+    }
+    if (Object.keys(levels).length) set('skillLevels', levels);
 
     const flagBoxes = q('flag');
     if (flagBoxes.length) {
