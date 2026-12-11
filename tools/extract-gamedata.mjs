@@ -240,6 +240,12 @@ export const WEREWOLF_INJECTIONS = ${JSON.stringify(sheet('status').filter(l => 
   .map(l => [l.id, namesOf('status')[l.id] || skillNames[l.props?.skills?.[0]?.skill] || l.id]))};
 // Classes the game treats as animals (unitClass.props.isAnimal): they use the collar slots.
 export const ANIMAL_CLASSES = ${JSON.stringify(sheet('unitClass').filter(l => l.props?.isAnimal).map(l => l.id))};
+// Classes a horseman can ride (st.unit.UnitClassDataHorseman.setMount: the WarHorse category).
+export const MOUNT_CLASSES = ${JSON.stringify(sheet('unitClass').filter(l => l.id === 'WarHorse' || l.props?.parentCategory === 'WarHorse').map(l => l.id))};
+// class id → the armor type its armor slot takes (unitClass.props.armorKind), for animals.
+export const ANIMAL_ARMOR_KIND = ${JSON.stringify(Object.fromEntries(sheet('unitClass').filter(l => l.props?.isAnimal && l.props.armorKind).map(l => [l.id, l.props.armorKind])))};
+// Traits only horses get (trait.gen HorseOnly); foals inherit them. id → number of levels (1 = no levels).
+export const HORSE_TRAITS = ${JSON.stringify(Object.fromEntries(sheet('trait').filter(l => l.gen & 128).map(l => [l.id, l.props?.levels?.length || 1])))};
 // class id → { attribute: [value at level 1, value at UP_VALUE_LEVEL_REF?, apBonus?] }.
 export const CLASS_STATS = ${JSON.stringify(classStats)};
 // attribute id → default value, for attributes a class doesn't list.

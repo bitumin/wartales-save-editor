@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { unpack } from '../web/js/codec.js';
 import {
-  ALL_TREE_SKILLS, BASE_STATS, EQUIPMENT_SLOT_NAMES, PROFESSION_LIST, TALENT_GROUPS, classBaseStat, itemStats, FACTION_PASSIVE_GROUPS, PERSONALITY_VALUES, TRAIT_OPTIONS, UNIT_FLAG_BITS, addableItems, itemOptionsFor, itemsForSlot,
+  ALL_TREE_SKILLS, BASE_STATS, EQUIPMENT_SLOT_NAMES, PROFESSION_LIST, TALENT_GROUPS, classBaseStat, itemStats, FACTION_PASSIVE_GROUPS, PERSONALITY_VALUES, TRAIT_OPTIONS, UNIT_FLAG_BITS, isMountClass, traitLevels, addableItems, itemOptionsFor, itemsForSlot,
 } from '../web/js/catalog.js';
 import { CLASS_STATS, ITEM_GEAR, UP_VALUE_LEVEL_REF } from '../web/js/gamedata.js';
 import { buildModel } from '../web/js/save/model.js';
@@ -188,6 +188,77 @@ for (const f of files) {
   for (const e of errors) console.log(`    apply: ${e}`);
   for (const l of verify.lines) if (!l.ok) console.log(`    verify: ${l.msg}`);
   for (const c of drift) console.log(`    drift: ${c.name} changed without being edited`);
+
+  // Mounts (1.0.49836+), each scenario from the untouched save: every rider
+  // dismounts; an unmounted horseman takes each horse in turn (its rider, if
+  // any, dismounts); a rider loses the horseman class; a horse's trait level.
+  const horses = comps.filter(c => isMountClass(c.kind)), riders = comps.filter(c => c.sub?.horseman.obj);
+  if (horses.length && riders.length) {
+    const blank = () => ({ resources: {}, wanted: {}, paths: [], companions: [], inventory: [], inventoryAdd: [] });
+    const cp = (c, more) => ({ key: c.key, name: c.name, label: c.name, ...more });
+    const scenarios = [
+      ['all on foot', riders.filter(c => c.mount).map(c => cp(c, { mount: null }))],
+      ...horses.map(h => [`${h.name} changes rider`, [cp(riders.find(c => c.mount?.uid !== h.uid) || riders[0], { mount: h.uid })]]),
+      ['a rider loses the class', riders.filter(c => c.mount).slice(0, 1).map(c => cp(c, { horseman: false }))],
+      ['horse trait level', horses.filter(h => h.post.traits.some(t => traitLevels(t.trait_kind) > 1)).slice(0, 1)
+        .map(h => cp(h, { traitLevels: { [h.post.traits.find(t => traitLevels(t.trait_kind) > 1).trait_kind]: 3 }, traitAdd: ['Legendary'] }))],
+    ].filter(([, list]) => list.length);
+    let bad = 0, checks = 0;
+    for (const [name, list] of scenarios) {
+      const e = { ...blank(), companions: list };
+      const r = applyEdits(body, e, state.header);
+      const v = await packAndVerify(state, r.body, e, r.placements, r.header);
+      const then = partyUnits(buildModel(r.body));
+      // every party unit is still there, and no horse has two riders
+      const lost = comps.filter(c => !then.some(x => x.uid === c.uid)).map(c => c.name);
+      const twice = horses.filter(h => then.filter(x => x.sub?.horseman.mount_uid === h.uid).length > 1).map(h => h.name);
+      checks += v.lines.length;
+      if (r.errors.length || !v.allOk || lost.length || twice.length) {
+        bad++;
+        console.log(`    ✗ mounts · ${name}: ${[...r.errors, ...v.lines.filter(l => !l.ok).map(l => l.msg), ...lost.map(n => `${n} lost`), ...twice.map(n => `${n} has two riders`)].join('; ')}`);
+      }
+    }
+    // Copies: every horse and pony twice; the result must read exactly, hold
+    // the new units, and take a second round of edits (mounting a copy).
+    {
+      const animals = comps.filter(c => isMountClass(c.kind) || c.kind === 'Pony');
+      const e1 = { ...blank(), companions: animals.map(c => cp(c, { copies: 2 })) };
+      const r1 = applyEdits(body, e1, state.header);
+      const v1 = await packAndVerify(state, r1.body, e1, r1.placements, r1.header);
+      const then = partyUnits(buildModel(r1.body));
+      const fresh = then.filter(c => !comps.some(x => x.uid === c.uid));
+      const sameAsSource = fresh.every(c => { const src = animals.find(a => a.name === c.name && a.kind === c.kind); return src && summarize({ ...c, flags: src.flags }) === summarize(src); });
+      const uids = new Set(buildModel(r1.body).objects.map(o => o.uid));
+      const steed = fresh.find(c => isMountClass(c.kind));
+      const e2 = { ...blank(), companions: steed ? [cp(riders[0], { mount: steed.uid })] : [] };
+      const r2 = applyEdits(r1.body, e2, r1.header);
+      const v2 = await packAndVerify(state, r2.body, e2, r2.placements, r2.header);
+      scenarios.push(['copies']); checks += v1.lines.length + v2.lines.length;
+      const errs = [...r1.errors, ...r2.errors, ...[...v1.lines, ...v2.lines].filter(l => !l.ok).map(l => l.msg)];
+      if (fresh.length !== animals.length * 2) errs.push(`${fresh.length} new units, expected ${animals.length * 2}`);
+      if (!sameAsSource) errs.push('a copy differs from its source');
+      if (uids.size !== buildModel(r1.body).objects.length) errs.push('duplicate uids');
+      if (errs.length) { bad++; console.log(`    ✗ mounts · copies: ${errs.join('; ')}`); }
+    }
+    // Two steps: a rider loses the class (its horse is then stored further on
+    // in the save), then gets it back and mounts again.
+    const back = riders.find(c => c.mount);
+    if (back) {
+      const e1 = { ...blank(), companions: [cp(back, { horseman: false })] };
+      const r1 = applyEdits(body, e1, state.header);
+      const e2 = { ...blank(), companions: [cp(back, { horseman: true, mount: back.mount.uid })] };
+      const r2 = applyEdits(r1.body, e2, r1.header);
+      const v = await packAndVerify(state, r2.body, e2, r2.placements, r2.header);
+      const then = partyUnits(buildModel(r2.body));
+      scenarios.push(['class removed, re-added and mounted']); checks += v.lines.length;
+      if (r1.errors.length || r2.errors.length || !v.allOk || then.length !== comps.length) {
+        bad++;
+        console.log(`    ✗ mounts · remount: ${[...r1.errors, ...r2.errors, ...v.lines.filter(l => !l.ok).map(l => l.msg)].join('; ')}`);
+      }
+    }
+    if (bad) failed++;
+    console.log(`  ${bad ? '✗' : '✓'} mounts: ${scenarios.length} scenarios (${scenarios.map(([n]) => n).join(', ')}), ${checks} checks`);
+  }
 }
 console.log(failed ? `\n${failed} of ${files.length} saves failed` : `\nall ${files.length} saves passed`);
 process.exit(failed ? 1 : 0);

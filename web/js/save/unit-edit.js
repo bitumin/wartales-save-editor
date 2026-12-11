@@ -6,11 +6,11 @@
 import {
   clidBytes, concatBytes, encodeString, encodeVarint, readVarint, setVarint, spliceBytes,
 } from '../codec.js';
-import { BASE_CLASS, LEGACY_RANK_COUNT, PERSONALITY_VALUES, UNIT_RANK_NAMES, itemSubclassFor, leftTypesFor } from '../catalog.js';
+import { BASE_CLASS, LEGACY_RANK_COUNT, PERSONALITY_VALUES, UNIT_FLAG_BITS, UNIT_RANK_NAMES, itemSubclassFor, leftTypesFor } from '../catalog.js';
 import { encodeNewItem, nextUid } from './inventory.js';
 import { LIMITS } from '../limits.js';
 import { PLAGUED_CLASS, clidOf } from './hxbit.js';
-import { fieldEnd, fieldOff, int, locate, objectsIn, refArray, removalBlocker } from './model.js';
+import { buildModel, fieldEnd, fieldOff, fieldType, int, locate, objFields, objectsIn, refArray, refAt, removalBlocker } from './model.js';
 import { UNIT_TRAIT_CLID, looksLikeSkill, rosterRemovalBlocker } from './unit.js';
 
 const inRange = (v, [lo, hi]) => Number.isInteger(v) && v >= lo && v <= hi;
@@ -243,10 +243,76 @@ export function subclassRemovalBlocker(comp, name) {
     try { skip = new Set(horsemanGoalPlan(comp).listed.map(e => e.start)); } catch (e) { return e.message; }
   }
   const m = comp.model;
-  for (const o of objectsIn(m, s.off, s.end))
+  // A horse stored in mount / lastMount is moved out first (clearMounts), so
+  // only what comes before those two fields counts.
+  const mountsAt = name === 'horseman' ? fieldOff(s.obj, 'mount') ?? s.end : s.end;
+  for (const o of objectsIn(m, s.off, mountsAt))
     if ((m.refs.get(o.uid) || []).some(([a]) => (a < s.off || a >= s.end) && !skip.has(a)))
-      return 'its data is referenced elsewhere in the save (a mount)';
+      return 'its data is referenced elsewhere in the save';
   return null;
+}
+
+// Point the reference field `fieldName` of object #objUid at #newUid (0 =
+// null). hxbit writes an object in full where it first occurs and as a bare
+// uid afterwards, so this may have to move a definition: out of the field
+// (to the object's next occurrence) when the field held it, or into the
+// field when the new target is first written further on.
+function writeRef(body, objUid, fieldName, newUid) {
+  const m = buildModel(body);
+  const o = m.defs.get(objUid);
+  const off = o && fieldOff(o, fieldName);
+  if (off == null) throw new Error(`#${objUid} has no ${fieldName}`);
+  const r = refAt(m, off);
+  if (r.uid === newUid) return body;
+  const inside = (x, d) => x >= d.start && x < d.end;
+  if (r.def) {
+    const d = r.def;
+    const next = (m.refs.get(d.uid) || []).filter(([a]) => a >= d.end).sort((x, y) => x[0] - y[0])[0];
+    if (!next) throw new Error(`#${d.uid} is stored nowhere else in the save`);
+    for (const n of objectsIn(m, d.start, d.end))
+      if (n !== d && (m.refs.get(n.uid) || []).some(([a]) => a >= d.end && a < next[0]))
+        throw new Error(`#${d.uid} can't be moved: part of it is used before its next occurrence`);
+    const moved = concatBytes([body.slice(0, off), new Uint8Array([0x00]), body.slice(d.end, next[0]), body.slice(d.start, d.end), body.slice(next[1])]);
+    return writeRef(moved, objUid, fieldName, newUid);
+  }
+  if (!newUid) return spliceBytes(body, off, r.end, new Uint8Array([0x00]));
+  const t = m.defs.get(newUid);
+  if (!t) throw new Error(`#${newUid} is not in the save`);
+  if (t.start < off) return spliceBytes(body, off, r.end, encodeVarint(newUid));
+  for (const [uid, ranges] of m.refs) {
+    const d = m.defs.get(uid);
+    if (d && d.start >= off && !inside(d.start, t) && ranges.some(([a]) => inside(a, t)))
+      throw new Error(`#${newUid} can't be moved: it uses #${uid}, which is stored between the two places`);
+  }
+  return concatBytes([body.slice(0, off), body.slice(t.start, t.end), body.slice(r.end, t.start), encodeVarint(newUid), body.slice(t.end)]);
+}
+
+// Put the horseman on a horse (a party unit's uid) or on foot (null), as
+// st.unit.UnitClassDataHorseman.setMount does: whoever rode that horse
+// dismounts, `mount` is set, and `lastMount` follows when there is a horse.
+export function setMount(body, comp, horseUid) {
+  const h = subclassSlot(comp, 'horseman');
+  if (!h.obj) throw new Error(`${comp.name}: no horseman class`);
+  const m = comp.model;
+  if (horseUid) {
+    if (m.defs.get(horseUid)?.cls !== 'st.Unit') throw new Error(`${comp.name}: #${horseUid} is not a unit`);
+    for (const o of m.byClass.get(h.obj.cls) || [])
+      if (o.uid !== h.obj.uid && refAt(m, fieldOff(o, 'mount')).uid === horseUid) body = writeRef(body, o.uid, 'mount', 0);
+  }
+  body = writeRef(body, h.obj.uid, 'mount', horseUid || 0);
+  return horseUid ? writeRef(body, h.obj.uid, 'lastMount', horseUid) : body;
+}
+// Forget both the mount and the last mount (before the class is removed).
+export function clearMounts(body, comp) {
+  const h = subclassSlot(comp, 'horseman');
+  return writeRef(writeRef(body, h.obj.uid, 'mount', 0), h.obj.uid, 'lastMount', 0);
+}
+
+// Set a trait's level (0-based; levelled traits such as the horses').
+export function setTraitLevel(body, comp, traitKind, level) {
+  const t = comp.post.traits.find(x => x.kind === 'new' && x.trait_kind === traitKind);
+  if (!t) throw new Error(`${comp.name}: no trait '${traitKind}'`);
+  return spliceBytes(body, t.level_off, t.xp_off, encodeVarint(level));
 }
 
 function clearSubclass(body, comp, name) {
@@ -391,6 +457,71 @@ export function removeStatus(body, comp, kind) {
   if (!s.isRef && removalBlocker(comp.model, s.start_off, s.next_off)) throw new Error(`${comp.name}: status '${kind}' is referenced elsewhere in the save`);
   body = spliceBytes(body, s.start_off, s.next_off, new Uint8Array(0));
   return { body: setCount(body, comp.status_off, -1) };
+}
+
+// =========================================================
+//  ADDING A UNIT (a copy of a party animal)
+// =========================================================
+// Why a unit can't be copied, or null. The copy is the unit's own bytes with
+// fresh uids, so nothing stored inside it may be shared with the rest of the
+// save, and it must not hold another unit.
+export function copyBlocker(comp) {
+  const m = comp.model, u = comp.obj;
+  if (!comp.roster) return 'not on the roster';
+  if (!m.root || fieldOff(m.root, 'persistStates') == null) return 'this save layout is not supported';
+  for (const o of objectsIn(m, u.start, u.end)) {
+    if (o === u) continue;
+    if (o.cls === 'st.Unit') return 'it holds another unit';
+    if ((m.refs.get(o.uid) || []).some(([a]) => a < u.start || a >= u.end)) return `its ${o.cls.replace(/^.*\./, '')} is used elsewhere in the save`;
+  }
+  return null;
+}
+
+// Add a copy of a roster unit to the party, the way ent.BasePlayer.recruitUnit
+// registers a unit: in the roster (Player.allUnits), in the UI unit order and
+// in the world's persistent states. It gets no camp spot; like a unit sent to
+// the reserve (flag CampReserve) it waits there until placed in-game.
+export function copyUnit(body, comp, name = null) {
+  const why = copyBlocker(comp);
+  if (why) throw new Error(`${comp.name}: can't be copied — ${why}`);
+  const m = comp.model, u = comp.obj;
+  // every object inside gets a fresh uid, at its definition and wherever the unit refers to it
+  const remap = new Map();
+  let next = nextUid(m);
+  for (const o of objectsIn(m, u.start, u.end)) remap.set(o.uid, next++);
+  const patches = [];                                           // [start, end, bytes] within the unit
+  for (const [old, uid] of remap) {
+    const o = m.defs.get(old);
+    patches.push([o.start, readVarint(body, o.start)[1], encodeVarint(uid)]);
+    for (const [a, e] of m.refs.get(old) || []) if (a >= u.start && a < u.end) patches.push([a, e, encodeVarint(uid)]);
+  }
+  const flagsOff = fieldOff(u, 'flags');
+  const [flags, flagsEnd] = readVarint(body, flagsOff);
+  patches.push([flagsOff, flagsEnd, encodeVarint(flags | (1 << UNIT_FLAG_BITS.CampReserve))]);
+  if (name != null && name !== comp.name) patches.push([fieldOff(u, 'name'), fieldEnd(u, 'name'), encodeString(name)]);
+  patches.sort((x, y) => x[0] - y[0]);
+  const parts = [];
+  let at = u.start;
+  for (const [a, e, bytes] of patches) { parts.push(body.slice(at, a), bytes); at = e; }
+  parts.push(body.slice(at, u.end));
+  const blob = concatBytes(parts), uid = remap.get(u.uid), ref = encodeVarint(uid);
+
+  // Insertions, last position first so earlier offsets stay valid.
+  const inserts = [];                                           // [count offset, insert offset, bytes]
+  const roster = refArray(m, fieldOff(m.player, 'allUnits'));
+  inserts.push([fieldOff(m.player, 'allUnits'), roster.end, blob]);
+  const prefsOff = fieldOff(m.player, 'uiPrefs');
+  const order = prefsOff == null ? null : objFields(m, prefsOff, fieldType(m, m.player, 'uiPrefs')).fields?.orderedUnits;
+  if (order != null) inserts.push([order, refArray(m, order).end, ref]);
+  const states = refArray(m, fieldOff(m.root, 'persistStates'));
+  if (states.items.some(it => it.uid === u.uid)) inserts.push([fieldOff(m.root, 'persistStates'), states.end, ref]);
+  inserts.sort((x, y) => y[1] - x[1]);
+  if (inserts.at(-1)[2] !== blob) throw new Error(`${comp.name}: can't be copied — the roster is not stored first in this save`);
+  for (const [countOff, insertOff, bytes] of inserts) {
+    body = spliceBytes(body, insertOff, insertOff, bytes);
+    body = setCount(body, countOff, +1);
+  }
+  return { body, uid };
 }
 
 // Profession level lives in the trait's level and/or jobsLevel[name].

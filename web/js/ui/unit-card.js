@@ -4,14 +4,14 @@
 import { el, option } from '../dom.js';
 import {
   ALL_TREE_SKILLS, BASE_STATS, FACTION_PASSIVE_GROUPS, PROFESSION_LIST, KNOWN_FLAGS_MASK, PERSONALITY_VALUES, RECRUITABLE_CLASSES, TITLES, titleText,
-  TRAIT_OPTIONS, HORSEMAN_TREE, WEREWOLF_INJECTIONS, UPGRADABLE_SKILLS, UNIT_FLAG_BITS, UNIT_FLAG_NAMES, UNIT_RANK_NAMES, LEGACY_RANK_COUNT, isAnimalClass, classBaseStat, className, classTree,
+  TRAIT_OPTIONS, HORSEMAN_TREE, WEREWOLF_INJECTIONS, UPGRADABLE_SKILLS, UNIT_FLAG_BITS, UNIT_FLAG_NAMES, UNIT_RANK_NAMES, LEGACY_RANK_COUNT, isAnimalClass, isMountClass, traitLevels, classBaseStat, className, classTree,
   isPassiveSkill, isTwoHanded, itemFixedLevel, itemName, itemOptionsFor, itemSubclassFor, itemQualityMax, itemsForSlot, personalityName,
   skillName, traitName,
 } from '../catalog.js';
 import { anyWidthRange, capped, GAME, LIMITS } from '../limits.js';
 import { varintWidth } from '../codec.js';
 import { sumUpgrades } from '../save/unit.js';
-import { UNIT_INT_FIELDS, slotBlocked, subclassRemovalBlocker, traitRemovalBlocker } from '../save/unit-edit.js';
+import { UNIT_INT_FIELDS, copyBlocker, slotBlocked, subclassRemovalBlocker, traitRemovalBlocker } from '../save/unit-edit.js';
 import { chipEditor, pendingChips } from './chips.js';
 import { changedValue, checkbox, field, heading, help, intInput, trackedSelect } from './fields.js';
 import { picker } from './picker.js';
@@ -44,6 +44,8 @@ export class UnitCard extends HTMLElement {
       el('span', { class: 'lvl', text: `Lv ${c.level}` }),
       c.woman ? el('span', { class: 'tag', text: '♀', title: 'female' }) : null,
       c.is_prisoner ? el('span', { class: 'tag prisoner', text: 'prisoner' }) : null,
+      c.mount ? el('span', { class: 'tag', text: `rides ${c.mount.name}`, title: 'Mounted on this horse' }) : null,
+      c.rider ? el('span', { class: 'tag', text: `ridden by ${c.rider.name}`, title: 'The horseman riding this horse; change it on the rider\'s card' }) : null,
       c.where === 'camp' ? el('span', { class: 'tag', text: 'in camp', title: 'Lives in the camp, not on the roster' }) : null,
       c.where === 'tavern' ? el('span', { class: 'tag', text: 'tavern', title: 'Works in the tavern' }) : null,
       el('span', { class: 'badge edits', hidden: true }));
@@ -133,8 +135,8 @@ export class UnitCard extends HTMLElement {
     ], h.obj ? '1' : '', { data: { role: 'horseman' } });
     horse.disabled = h.obj ? !!horseBlock : !h.canAdd;
     horse.title = h.obj
-      ? (horseBlock ? `Can't be removed: ${horseBlock}.` : `${h.kind} — removing it drops the class and its progress; a mounted weapon stays in its slot until you unequip it.`)
-      : h.canAdd ? 'Adds the Horseman class as the riding manual does: no skill unlocked yet and no mount. Assign a horse in-game; the mounted weapon slot then takes lances.'
+      ? (horseBlock ? `Can't be removed: ${horseBlock}.` : `${h.kind} — removing it drops the class and its progress and leaves the horse in the party; a mounted weapon stays in its slot until you unequip it.`)
+      : h.canAdd ? 'Adds the Horseman class as the riding manual does: no skill unlocked yet. Pick a horse below; the mounted weapon slot then takes lances.'
         : 'This save holds no horseman yet, so the editor has nothing to model the data on.';
     // Horseman tree as pills: a pill is an unlocked skill (as if its goal had
     // been completed), ★ marks it upgraded. Which skill is in use per tier is
@@ -165,7 +167,14 @@ export class UnitCard extends HTMLElement {
       sync();
       tree.querySelector('.chips').append(goal);
     }
-    const showTree = () => { tree.hidden = !horse.value; };
+    // Mount: any horse of the party; one already ridden changes rider.
+    const horses = (this.ctx.party || []).filter(u => isMountClass(u.kind));
+    const mount = trackedSelect([
+      option('', horses.length ? 'On foot' : 'On foot (no horse in the party)'),
+      ...horses.map(u => option(String(u.uid), `${u.name} · ${className(u.kind)}${u.rider && u.rider.uid !== c.uid ? ` — ridden by ${u.rider.name}` : ''}`)),
+    ], c.mount ? String(c.mount.uid) : '', { data: { role: 'mount' } });
+    mount.title = 'The horse this unit rides. Picking a horse someone else rides makes that rider dismount, as in the game.';
+    const showTree = () => { tree.hidden = !horse.value; mount.hidden = !horse.value; };
     showTree();
     horse.addEventListener('change', () => { showTree(); this.refreshSlotPickers(); });
     // The three selectors side by side, each under its label; whatever belongs
@@ -176,7 +185,7 @@ export class UnitCard extends HTMLElement {
       el('div', { class: 'grid g3 subclasses' },
         col('Lycanthrope', 'The form the unit can turn into, set together with its gene and the Werewolf trait. The injection (one at a time) grants the skill of the same name.', wolf, inject),
         plague ? col('Plagued', 'Dormant: the unit keeps its normal class. In madness: the plague-ridden class takes over. In-game that also takes the unit\'s weapons off; the editor leaves them. Not available to lycanthropes.', plague) : null,
-        col('Horseman', 'Each pill is an unlocked skill, grouped by path in the list. ★ marks it upgraded; ◎ is the goal in progress, and removing that pill cancels the goal. Switching Horseman off drops the class and its progress.', horse)),
+        col('Horseman', 'Each pill is an unlocked skill, grouped by path in the list. ★ marks it upgraded; ◎ is the goal in progress, and removing that pill cancels the goal. The second list is the horse the unit rides. Switching Horseman off drops the class and its progress.', horse, mount)),
       tree);
   }
 
@@ -361,7 +370,8 @@ export class UnitCard extends HTMLElement {
   }
 
   filledSlotRow(s) {
-    const weapon = s.slot === 'weapon';      // its options follow the class picked on this card
+    // its options follow the class picked on this card (a horse's barding follows its specialisation)
+    const weapon = s.slot === 'weapon' || (s.slot === 'armor' && isAnimalClass(this.comp.kind));
     const groups = itemOptionsFor(s.item_kind, s.slot, this.comp);
     const at = { level: s.level ?? 1, quality: s.quality ?? 0 };     // a swap keeps the slot's level and quality
     const kindOpts = { value: s.item_kind, label: `${SLOT_LABELS[s.slot]} item`, data: { role: 'equip-kind', slot: s.slot } };
@@ -494,6 +504,13 @@ export class UnitCard extends HTMLElement {
     })) : null);
   }
 
+  // Horses see their own traits first; other units see them last.
+  traitGroups() {
+    if (!isMountClass(this.comp.kind)) return TRAIT_OPTIONS;
+    const horse = TRAIT_OPTIONS.filter(([g]) => g === 'Horse traits');
+    return [...horse, ...TRAIT_OPTIONS.filter(g => !horse.includes(g))];
+  }
+
   renderTraits() {
     const post = this.comp.post;
     if (!post) return el('p', { class: 'warn', text: 'Traits could not be located for this unit.' });
@@ -502,7 +519,8 @@ export class UnitCard extends HTMLElement {
       locked: traitRemovalBlocker(this.comp, t) ? `Can't be removed: ${traitRemovalBlocker(this.comp, t)}` : null,
     }));
     return this.section('Traits',
-      chipEditor({ items, groups: TRAIT_OPTIONS, label: traitName, role: 'trait',
+      chipEditor({ items, groups: this.traitGroups(), label: traitName, role: 'trait',
+        level: { max: traitLevels, of: id => post.traits.find(t => t.trait_kind === id)?.level, title: 'Trait level — click to step through the levels' },
         max: LIMITS.traitEntries, placeholder: 'Add a trait…', onChange: () => this.changed() }));
   }
 
@@ -525,7 +543,17 @@ export class UnitCard extends HTMLElement {
     const blocker = this.ctx.removalBlocker;
     const remove = checkbox(false, { data: { role: 'remove' }, disabled: !!blocker });
     remove.addEventListener('change', () => this.classList.toggle('removing', remove.checked));
+    // Horses and ponies can be added to the party as a copy of this one.
+    let copy = null;
+    if (isMountClass(c.kind) || c.kind === 'Pony') {
+      const why = copyBlocker(c);
+      const box = checkbox(false, { data: { role: 'copy' }, disabled: !!why });
+      copy = el('label', { title: why ? `Can't be copied: ${why}`
+          : 'Adds another animal like this one to the party (same class, level, traits and looks, after the edits on this card). It joins the roster without a camp spot: place it from the camp\'s reserve in-game. Give it its own class, traits or rider after applying.' },
+        box, ' Add a copy to the party');
+    }
     return el('div', { class: 'actions' },
+      copy,
       el('label', { class: 'danger-label', title: canReset
           ? 'Like the in-game respec: refund aptitude, clear stat bonuses and learnt skills, and revert to the base class (or unequip everything if you also pick a new class)'
           : 'Stat bonuses not located — reset unavailable' },
@@ -552,6 +580,7 @@ export class UnitCard extends HTMLElement {
     const plv = q('plagued')[0] && changedValue(q('plagued')[0]); if (plv !== undefined && plv !== false) set('plagued', plv);
     const inj = q('injection')[0]; const iv = inj && wolf?.value ? changedValue(inj) : undefined; if (iv !== undefined && iv !== false) set('injection', iv);
     if (horse?.value && this.querySelector('[data-role="horse-goal"][data-mode="remove"]')) set('horsemanGoalCancel', true);
+    const mount = q('mount')[0]; const mv = mount && horse?.value ? changedValue(mount) : undefined; if (mv !== undefined && mv !== false) set('mount', mv ? Number(mv) : null);
     const hChips = [...this.querySelectorAll('[data-chips="horse-skill"] .chip:not(.goal)')];
     if (horse?.value && hChips.some(ch => ch.dataset.mode !== 'existing' || ch.dataset.star !== ch.dataset.starOrig)) {
       const kept = hChips.filter(ch => ch.dataset.mode !== 'remove');
@@ -598,6 +627,12 @@ export class UnitCard extends HTMLElement {
       if (rm.length) set(removeKey, rm);
     }
 
+    // Levels on the trait pills: changed ones, and new ones above the first level.
+    const traitLv = {};
+    for (const ch of this.querySelectorAll('[data-chips="trait"] .chip[data-level]'))
+      if (ch.dataset.mode !== 'remove' && ch.dataset.level !== (ch.dataset.mode === 'add' ? '0' : ch.dataset.levelOrig)) traitLv[ch.dataset.id] = Number(ch.dataset.level);
+    if (Object.keys(traitLv).length) set('traitLevels', traitLv);
+
     // Stars on the skill pills: changed ones, starred new ones, and starred ones being removed.
     const levels = {};
     for (const ch of this.querySelectorAll('[data-chips="skill"] .chip[data-star]')) {
@@ -615,6 +650,7 @@ export class UnitCard extends HTMLElement {
     }
     if (q('reset')[0]?.checked) set('resetBuild', true);
     if (q('remove')[0]?.checked) set('remove', true);
+    else if (q('copy')[0]?.checked) set('copies', 1);
     return any ? out : null;
   }
 }

@@ -3,7 +3,7 @@
 // from the game's data files by tools/extract-gamedata.mjs.
 
 import {
-  ALL_CLASSES, ALL_TRAITS, ANIMAL_CLASSES, ATTRIBUTE_DEFAULTS, CLASS_NAMES, CLASS_STATS, CLASS_WEAPONS, CLASS_TREES, ITEM_NAMES, ITEM_RARITY, ITEM_TYPES, ITEM_TYPE_PARENTS,
+  ALL_CLASSES, ALL_TRAITS, ANIMAL_CLASSES, ANIMAL_ARMOR_KIND, HORSE_TRAITS, MOUNT_CLASSES, ATTRIBUTE_DEFAULTS, CLASS_NAMES, CLASS_STATS, CLASS_WEAPONS, CLASS_TREES, ITEM_NAMES, ITEM_RARITY, ITEM_TYPES, ITEM_TYPE_PARENTS,
   SKILLS, TRAIT_NAMES, UP_VALUE_LEVEL_REF, ITEM_GEAR, ITEM_BONUSES, TYPE_BASE_BONUS, TWO_HANDED_TYPES, ATTRIBUTE_INFO,
   GEAR_SKILL_NAMES, ITEM_CONSTS, TALENT_GROUPS, TALENT_REQUIRES, VALOUR,
 } from './gamedata.js';
@@ -101,6 +101,10 @@ const STORY_TRAITS = ['ActivistSinger', 'AlazarLover', 'AnimalOwner', 'Apostat',
   'SonOfTrader', 'Trustworthy', 'WarBard', 'Werewolf', 'WolfKiller'];
 const isTavernTrait = id => /^Tavern/.test(id) || id === 'Inkeeper';
 
+// Levelled traits (the horses'): number of levels, 1 for a plain trait.
+export const traitLevels = id => HORSE_TRAITS[id] || 1;
+export const isHorseTrait = id => id in HORSE_TRAITS;
+
 export const PROFESSION_TRAITS = new Set(PROFESSIONS);
 export const PROFESSION_LIST = [...PROFESSIONS].sort(byName(traitName));
 
@@ -108,13 +112,14 @@ export const TRAIT_OPTIONS = (() => {
   const all = ALL_TRAITS.filter(id => !TRAIT_EXCLUDED.has(id) && !id.startsWith('Pers'));
   const known = new Set(all);
   const pick = ids => ids.filter(id => known.has(id));
-  const special = new Set([...PROFESSIONS, ...CREW_JOBS, ...STORY_TRAITS]);
+  const special = new Set([...PROFESSIONS, ...CREW_JOBS, ...STORY_TRAITS, ...Object.keys(HORSE_TRAITS)]);
   const groups = [
     ['Traits', all.filter(id => !special.has(id) && !isTavernTrait(id))],
     ['Professions', pick(PROFESSIONS)],
     ['Story & special', pick(STORY_TRAITS)],
     ['Ship crew', pick(CREW_JOBS)],
     ['Tavern staff (DLC)', all.filter(isTavernTrait)],
+    ['Horse traits', pick(Object.keys(HORSE_TRAITS))],
   ];
   return groups.map(([g, ids]) => [g, ids.sort(byName(traitName))]).filter(([, ids]) => ids.length);
 })();
@@ -145,6 +150,7 @@ const familyCache = new Map();
 export function itemOptionsFor(currentKind, slot = null, unit = null) {
   const type = ITEM_TYPES[currentKind];
   if (!type) return null;
+  if (slot === 'armor' && unit && isAnimalClass(unit.kind)) return animalArmorGroups(unit.kind);
   const family = itemFamily(type);
   const key = family ? `f:${family}` : EXACT_TYPE_SWAPS.has(type) ? `t:${type}` : null;
   if (!key) return null;
@@ -181,6 +187,10 @@ export const STARTER_CLASSES = [
   ['Fist',        ['Pugilist', 'Wrestler', 'Bruiser', 'Slayer', 'Bully']],
   ['Crossbow',    ['Arbalist', 'ArbalistSpe01', 'ArbalistSpe02', 'ArbalistSpe03', 'ArbalistSpe04']],
   ['Thaumaturge', ['Thaumaturge', 'ThaumaturgeSpe01', 'ThaumaturgeSpe02', 'ThaumaturgeSpe03', 'ThaumaturgeSpe04']],
+  // Horses (1.0.49836+): the base horse and its three specialisations, each
+  // with its own skills at levels 1 / 5 / 10 and its own barding weight.
+  ['Horse',       ['WarHorse', 'WarHorseLight', 'WarHorseMedium', 'WarHorseHeavy']],
+  ['Pony',        ['Pony']],
 ];
 
 // Any class `kind` (spec or base) → the base `kind` of its weapon group (the
@@ -340,6 +350,20 @@ const SLOT_TYPES = {
 const ACCESSORY_SLOTS = ['trinket0', 'trinket1', 'trinket2', 'trinket3'];
 const ANIMALS = new Set(ANIMAL_CLASSES);
 export const isAnimalClass = kind => ANIMALS.has(kind);
+const MOUNTS = new Set(MOUNT_CLASSES);
+// Horses a horseman can ride (the game's WarHorse category).
+export const isMountClass = kind => MOUNTS.has(kind);
+// Armor an animal's armor slot takes (unitClass.props.armorKind): barding of
+// any weight for the base horse, of its own weight for a specialised one,
+// pony armor for the pony. null = the animal wears none.
+export const animalArmorKind = kind => ANIMAL_ARMOR_KIND[kind] || null;
+const animalArmorCache = new Map();
+function animalArmorGroups(kind) {
+  const want = animalArmorKind(kind);
+  if (!want) return null;
+  if (!animalArmorCache.has(want)) animalArmorCache.set(want, groupedItems((id, t) => typeChain(t).includes(want)));
+  return animalArmorCache.get(want);
+}
 // Accessory types a unit's slot takes, as st.unit.UnitClassData.getEquipSlots
 // lays them out. Animals wear collars in trinket0, trinket2 and trinket3 (the
 // last two open in-game with the Traveler / Ferocious Beast / Battle Beast
@@ -369,6 +393,7 @@ function groupedItems(filter) {
 const SWAP_TYPES = { Sword: 'Sword', Mace: 'Mace', Axe: 'Axe', Dagger: 'Dagger', Bow: 'Bow', Polearm: 'Polearm',
   Fist: 'FistWeapon', Crossbow: 'Crossbow', Censer: 'Censer' };
 export function weaponTypesFor(slot, unit) {
+  if (isAnimalClass(unit.kind)) return CLASS_WEAPONS[unit.kind] || null;      // animals hold nothing
   if (slot === 'weapon') return CLASS_WEAPONS[unit.kind] || ['Weapon'];
   if (slot === 'secondaryWeapon') {
     const t = (unit.learntSkills || []).map(s => /^WeaponSwap/.test(s) ? SWAP_TYPES[s.slice(10)] : null).filter(Boolean);
@@ -386,6 +411,7 @@ export function weaponTypesFor(slot, unit) {
 const SHIELD_CLASS_WEAPONS = ['Shield', 'Sword', 'Mace', 'Axe'];
 export const isTwoHanded = kind => TWO_HANDED_TYPES.includes(ITEM_TYPES[kind]);
 export function leftTypesFor(unit) {
+  if (isAnimalClass(unit.kind)) return null;
   const held = unit.weapons
     || (unit.slots || []).filter(s => (s.slot === 'weapon' || s.slot === 'secondaryWeapon') && s.item_kind).map(s => s.item_kind);
   if (held.some(isTwoHanded)) return null;
@@ -403,6 +429,7 @@ function weaponGroups(allowed) {
 const slotCache = new Map();
 export function itemsForSlot(slot, unit = null) {
   if (!SLOT_TYPES[slot]) return null;
+  if (unit && isAnimalClass(unit.kind) && (slot === 'armor' || slot === 'helmet')) return slot === 'armor' ? animalArmorGroups(unit.kind) : null;
   if ((slot === 'weapon' || slot === 'secondaryWeapon' || slot === 'horseWeapon') && unit) {
     const allowed = weaponTypesFor(slot, unit);
     return allowed ? weaponGroups(allowed) : null;

@@ -17,7 +17,7 @@ import './unit-card.js';
 import './inventory-view.js';
 
 const BUILD = document.querySelector('meta[name="build"]')?.content || 'dev';
-const PENDING = '[data-pending], .chip[data-mode="add"], .chip[data-mode="remove"], .chip[data-star-dirty][data-mode="existing"]';
+const PENDING = '[data-pending], .chip[data-mode="add"], .chip[data-mode="remove"], .chip[data-star-dirty][data-mode="existing"], .chip[data-level-dirty][data-mode="existing"]';
 
 class WartalesEditor extends HTMLElement {
   connectedCallback() {
@@ -209,7 +209,7 @@ class WartalesEditor extends HTMLElement {
     const cards = companions.map(c => {
       const card = document.createElement('unit-card');
       const sameName = companions.filter(x => x.name === c.name).length > 1;
-      card.bind(c, { removalBlocker: removalBlockers.get(c.key), open, model, sameName });
+      card.bind(c, { removalBlocker: removalBlockers.get(c.key), open, model, sameName, party: companions });
       return card;
     });
     const toggle = state => () => this.querySelectorAll('unit-card > details').forEach(d => { d.open = state; });

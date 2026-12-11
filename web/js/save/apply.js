@@ -22,7 +22,7 @@
 // }
 
 import { pack, setVarint, unpack } from '../codec.js';
-import { RESOURCE_LABEL, UNIT_RANK_NAMES, WEREWOLF_INJECTIONS, itemSubclassFor } from '../catalog.js';
+import { RESOURCE_LABEL, UNIT_FLAG_BITS, UNIT_RANK_NAMES, WEREWOLF_INJECTIONS, isAnimalClass, isMountClass, itemSubclassFor } from '../catalog.js';
 import { buildModel } from './model.js';
 import { PLAGUED_CLASS, registerPlaguedClass } from './hxbit.js';
 import {
@@ -32,7 +32,7 @@ import { partyUnits, sumUpgrades } from './unit.js';
 import {
   addTrait, baseClassOf, rewriteJobTrait, setJobLevel, setJobRef, clearCompanionEquipment, equipNewItem, patchCompanionInt, patchCompanionRank,
   patchEquipmentInt, patchProfession, removeTrait, removeUnit, resetCompanionBuild, rewriteClass,
-  rewriteEquipmentKind, addStatus, removeStatus, setHorsemanClass, setHorsemanSkills, cancelHorsemanGoal, setPlaguedClass, PLAGUED_STATUS, setSkillLevel, setWerewolfClass, WEREWOLF_GENES, setLearntSkills, setUnitFlags, setUnitPersonality, setUnitTitle, setUpgradeTotal,
+  rewriteEquipmentKind, addStatus, removeStatus, setHorsemanClass, setHorsemanSkills, setMount, clearMounts, setTraitLevel, copyUnit, cancelHorsemanGoal, setPlaguedClass, PLAGUED_STATUS, setSkillLevel, setWerewolfClass, WEREWOLF_GENES, setLearntSkills, setUnitFlags, setUnitPersonality, setUnitTitle, setUpgradeTotal,
   unequipItem,
 } from './unit-edit.js';
 import {
@@ -155,6 +155,13 @@ export function applyEdits(srcBody, edits, srcHeader = null) {
     }
     for (const tn of cp.traitRemove || []) step(() => removeTrait(body, U(), tn), `${P}: trait ${tn} removed`);
     for (const tn of cp.traitAdd || []) step(() => addTrait(body, U(), tn), r => `${P}: trait ${tn} added (uid ${r.uid})`);
+    // Levelled traits (the horses'): { trait: level }, 0-based.
+    for (const [tn, lv] of Object.entries(cp.traitLevels || {})) {
+      const t = U().post.traits.find(x => x.kind === 'new' && x.trait_kind === tn);
+      if (!t) err(`${P}: no trait ${tn} to set a level on`);
+      else if (!Number.isInteger(lv) || lv < 0 || lv > 9) err(`${P}: trait ${tn} level ${lv} out of range`);
+      else if (t.level !== lv) step(() => setTraitLevel(body, U(), tn, lv), `${P}: trait ${tn} level ${t.level + 1} → ${lv + 1}`);
+    }
     // Lycanthropy is three things in the save: the class data, the gene status
     // the game derives the form from, and the Werewolf trait (which is what
     // makes the unit count as a lycanthrope at all).
@@ -207,10 +214,25 @@ export function applyEdits(srcBody, edits, srcHeader = null) {
       const t = U().sub.horseman.target;
       step(() => cancelHorsemanGoal(body, U()), `${P}: horseman goal cancelled${t ? ` (${t})` : ''}`);
     }
+    // The class goes with what it rides: the horse stays in the party.
+    if (cp.horseman === false && (U().sub?.horseman.mount_uid || U().sub?.horseman.lastMount_uid))
+      step(() => clearMounts(body, U()), `${P}: dismounted`);
     if (cp.horseman !== undefined) {
       if (!U().sub) err(`${P}: this game version has no horseman class`);
       else if (cp.horseman !== !!U().sub.horseman.obj)
         step(() => setHorsemanClass(body, U(), cp.horseman), r => (cp.horseman ? `${P}: Horseman class added (uid ${r.uid})` : `${P}: horseman class removed`));
+    }
+    // Mount: the uid of a party horse, or null to go on foot.
+    if (cp.mount !== undefined && cp.horseman !== false) {
+      const h = U().sub?.horseman, want = cp.mount ? Number(cp.mount) : null;
+      const horse = want ? unitByUid(want) : null;
+      if (!h?.obj) err(`${P}: a mount needs the horseman class`);
+      else if (want && !horse) err(`${P}: mount #${want} is not a party unit`);
+      else if (want && !isMountClass(horse.kind)) err(`${P}: ${horse.name} (${horse.kind}) can't be ridden`);
+      else if (want !== h.mount_uid) {
+        const was = U().mount?.name, other = horse?.rider && horse.rider.uid !== uid ? horse.rider.name : null;
+        step(() => setMount(body, U(), want), `${P}.mount: ${was || 'on foot'} → ${horse ? horse.name : 'on foot'}${other ? ` (${other} dismounts)` : ''}`);
+      }
     }
     // Horseman tree: { skill: 0 locked | 1 unlocked | 2 upgraded } and the active skills.
     if (cp.horsemanSkills) {
@@ -296,6 +318,19 @@ export function applyEdits(srcBody, edits, srcHeader = null) {
     if (cp.title !== undefined && (cp.title || null) !== (U().title || null)) {
       const old = U().title;
       step(() => setUnitTitle(body, U(), cp.title), `${P}.title: ${titleText(old)} → ${titleText(cp.title)}`);
+    }
+  }
+
+  // 4b. Copies of party animals, taken after the unit's own edits.
+  const copied = [];
+  for (const cp of edits.companions.filter(c => c.copies && !c.remove)) {
+    const P = cp.label ?? cp.name, n = Number(cp.copies);
+    if (!Number.isInteger(n) || n < 1 || n > 5) { err(`${P}: ${cp.copies} copies out of range (1–5)`); continue; }
+    for (let i = 0; i < n; i++) {
+      const u = unitByUid(Number(cp.key));
+      if (!u) { err(`${P}: not found (copy)`); break; }
+      if (!isAnimalClass(u.kind)) { err(`${P}: only animals can be copied`); break; }
+      if (!step(() => copyUnit(body, u), r => { copied.push({ uid: r.uid, of: u.uid, kind: u.kind }); return `${P}: copy added to the camp reserve (unit #${r.uid})`; })) break;
     }
   }
 
@@ -407,6 +442,10 @@ export async function packAndVerify(state, body, edits, placements = [], header 
     const P = cp.label ?? cp.name;
     const rt = party.find(c => c.uid === Number(cp.key));
     if (cp.remove) { check(!rt, `${P}: removed from the party`); continue; }
+    if (cp.copies && rt) {
+      const twins = party.filter(c => c.uid !== rt.uid && c.where === 'roster' && c.name === rt.name && c.kind === rt.kind && (c.flags & (1 << UNIT_FLAG_BITS.CampReserve)));
+      check(twins.length >= Number(cp.copies), `${P}: ${twins.length} cop${twins.length === 1 ? 'y' : 'ies'} on the roster`, cp.copies);
+    }
     if (!rt) { check(false, `${P}: unit not found after patch`); continue; }
     if (cp.flags != null) check((rt.flags >>> 0) === (cp.flags >>> 0), `${P}.flags: ${hex(rt.flags)}`, hex(cp.flags));
     if (cp.personality != null) check(rt.personality === cp.personality, `${P}.personality: ${rt.personality}`, cp.personality);
@@ -423,6 +462,15 @@ export async function packAndVerify(state, body, edits, placements = [], header 
     if (cp.plagued !== undefined && rt.sub?.plagued) { const got = !rt.sub.plagued.obj ? '' : rt.statuses.some(x => x.kind === PLAGUED_STATUS) ? 'mad' : 'dormant'; check(got === (cp.plagued || ''), `${P}.plagued: ${got || 'none'}`, cp.plagued || 'none'); }
     if (cp.horsemanGoalCancel && rt.sub?.horseman.obj) check(!rt.sub.horseman.goal_uid && !rt.sub.horseman.target, `${P}: no horseman goal in progress`);
     if (cp.horseman !== undefined && rt.sub) check(!!rt.sub.horseman.obj === cp.horseman, `${P}: horseman class ${rt.sub.horseman.obj ? `present (${rt.sub.horseman.kind})` : 'absent'}`);
+    if (cp.mount !== undefined && cp.horseman !== false && rt.sub?.horseman.obj) {
+      const want = cp.mount ? Number(cp.mount) : null, h = rt.sub.horseman;
+      check(h.mount_uid === want && (!want || h.lastMount_uid === want), `${P}.mount: ${rt.mount?.name ?? 'on foot'}`, want ? party.find(c => c.uid === want)?.name : 'on foot');
+      if (want) check(party.filter(c => c.sub?.horseman.mount_uid === want).length === 1, `${P}: the only rider of ${rt.mount?.name}`);
+    }
+    for (const [tn, lv] of Object.entries(cp.traitLevels || {})) {
+      const got = rt.post.traits.find(t => t.trait_kind === tn)?.level;
+      check(got === lv, `${P}: trait ${tn} level ${got == null ? '—' : got + 1}`, lv + 1);
+    }
     if (cp.horsemanSkills && rt.sub?.horseman.obj) {
       const h = rt.sub.horseman, { levels, active } = cp.horsemanSkills;
       for (const [s, lv] of Object.entries(levels)) {

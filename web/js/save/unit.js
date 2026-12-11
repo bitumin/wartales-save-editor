@@ -86,6 +86,12 @@ function subclassesOf(m, cd) {
       goal_off: fieldOff(p, 'currentGoal'), goal_end_off: fieldEnd(p, 'currentGoal'),
       goal_uid: refAt(m, fieldOff(p, 'currentGoal')).uid || null,
     });
+    // The horse the unit rides (and the last one it rode): references to
+    // party units, held only here — the horse itself stores nothing about it.
+    if (name === 'horseman' && r.obj) for (const f of ['mount', 'lastMount']) {
+      const o = fieldOff(r.obj, f);
+      out[name][`${f}_uid`] = o == null ? null : refAt(m, o).uid || null;
+    }
   }
   return out;
 }
@@ -258,6 +264,13 @@ export function partyUnits(m) {
     for (const { obj } of directIn(m, camp, 'entries', 'st.Unit')) add(obj, 'camp');
   for (const d of m.byClass.get('st.player.tavern.TavernUnitData') || [])
     add(refAt(m, fieldOff(d, 'unit')).obj, 'tavern');
+  // Who rides what: a horseman's `mount` points at the horse.
+  const byUid = new Map(out.map(c => [c.uid, c]));
+  for (const c of out) {
+    const horse = byUid.get(c.sub?.horseman.mount_uid);
+    c.mount = horse ? { uid: horse.uid, name: horse.name } : null;
+    if (horse) horse.rider = { uid: c.uid, name: c.name };
+  }
   return out;
 }
 

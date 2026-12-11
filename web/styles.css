@@ -352,6 +352,9 @@ table.inv tbody tr:hover { background: rgba(201,165,92,.04); }
 .horse-tree { margin-top: 6px; }
 .chip-star { background: none; border: none; padding: 0 0 0 5px; color: var(--text-faint); font-size: 13px; line-height: 1; height: auto; opacity: .45; }
 .chip-star:hover:not(:disabled) { background: none; opacity: 1; }
+.chip-level { background: none; border: none; padding: 0 0 0 6px; color: var(--text-faint); font-size: 11px; line-height: 1; height: auto; font-variant-numeric: tabular-nums; }
+.chip-level:hover:not(:disabled) { background: none; color: var(--text); }
+.chip[data-level-dirty] .chip-level { color: var(--warn); }
 .chip-star[aria-pressed="true"] { color: var(--warn); opacity: 1; }
 .chip.goal { border-style: dashed; }
 .subclasses { align-items: start; }
