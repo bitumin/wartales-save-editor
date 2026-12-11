@@ -86,7 +86,9 @@ export class UnitCard extends HTMLElement {
     title.title = 'Personal title. In-game it is earned through a counter, e.g. "the Pigs Bane" for 10 boars killed in one battle.';
     return el('div', { class: 'grid g4 identity' },
       el('label', { class: 'field span2' }, el('span', { class: 'field-label', text: 'Class' }), cls, note),
-      field('Rank', trackedSelect(UNIT_RANK_NAMES.slice(0, c.rank_isString ? undefined : LEGACY_RANK_COUNT).map((n, i) => option(String(i), n)), String(c.rank), { data: { role: 'rank' } })),
+      // 'null' (no rank value at all) is offered only to a unit that already has
+      // it: the game gives every unit 'None' or higher.
+      field('Rank', trackedSelect(UNIT_RANK_NAMES.slice(0, c.rank_isString ? undefined : LEGACY_RANK_COUNT).map((n, i) => i || c.rank === 0 ? option(String(i), n) : null), String(c.rank), { data: { role: 'rank' } })),
       c.personality_off == null ? null : field('Personality', pers),
       el('label', { class: 'field span2' }, el('span', { class: 'field-label', text: 'Title' }), title));
   }
