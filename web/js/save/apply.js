@@ -22,7 +22,7 @@
 // }
 
 import { pack, setVarint, unpack } from '../codec.js';
-import { RESOURCE_LABEL, UNIT_RANK_NAMES, WEREWOLF_INJECTIONS, isMountClass, itemSubclassFor } from '../catalog.js';
+import { RESOURCE_LABEL, UNIT_RANK_NAMES, WEREWOLF_INJECTIONS, isAnimalClass, isMountClass, itemSubclassFor } from '../catalog.js';
 import { buildModel } from './model.js';
 import { PLAGUED_CLASS, WEREWOLF_CLASS, registerClass, registerPlaguedClass } from './hxbit.js';
 import {
@@ -187,6 +187,7 @@ export function applyEdits(srcBody, edits, srcHeader = null) {
       if (!s || s.off == null) err(`${P}: this save has no plagued class data`);
       else if (!['', 'dormant', 'mad'].includes(want)) err(`${P}: '${want}' is not a plagued state`);
       else if (want && U().sub.werewolf.kind) err(`${P}: a lycanthrope can't be plague-ridden`);
+      else if (want && isAnimalClass(U().kind)) err(`${P}: only humans can be plague-ridden`);   // st.Unit.canBePlagued
       else {
         const hasStatus = () => U().statuses.some(x => x.kind === PLAGUED_STATUS);
         if (want && !s.obj) {

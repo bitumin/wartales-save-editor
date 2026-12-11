@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { unpack } from '../web/js/codec.js';
 import {
-  ALL_TREE_SKILLS, BASE_STATS, EQUIPMENT_SLOT_NAMES, PROFESSION_LIST, TALENT_GROUPS, classBaseStat, itemStats, FACTION_PASSIVE_GROUPS, PERSONALITY_VALUES, TRAIT_OPTIONS, UNIT_FLAG_BITS, isMountClass, traitLevels, addableItems, itemOptionsFor, itemsForSlot,
+  ALL_TREE_SKILLS, BASE_STATS, EQUIPMENT_SLOT_NAMES, PROFESSION_LIST, TALENT_GROUPS, classBaseStat, itemStats, FACTION_PASSIVE_GROUPS, PERSONALITY_VALUES, TRAIT_OPTIONS, UNIT_FLAG_BITS, isAnimalClass, isMountClass, traitLevels, addableItems, itemOptionsFor, itemsForSlot,
 } from '../web/js/catalog.js';
 import { CLASS_STATS, ITEM_GEAR, UP_VALUE_LEVEL_REF } from '../web/js/gamedata.js';
 import { buildModel } from '../web/js/save/model.js';
@@ -128,7 +128,7 @@ for (const f of files) {
     const have = new Set(c.post.traits.map(t => t.trait_kind));
     cp.traitAdd = [allTraits.find(t => !have.has(t) && !/^Tavern/.test(t))];
     // Subclasses (1.0.49836+): a lycanthrope form and the horseman class.
-    if (i >= 2 && c.sub?.plagued?.canAdd && !c.sub.plagued.obj && !c.sub.werewolf.kind) cp.plagued = i % 2 ? 'mad' : 'dormant';
+    if (i >= 2 && c.sub?.plagued?.canAdd && !c.sub.plagued.obj && !c.sub.werewolf.kind && !isAnimalClass(c.kind)) cp.plagued = i % 2 ? 'mad' : 'dormant';
     else if (c.sub?.werewolf.canAdd && !c.sub.werewolf.kind && !have.has('Werewolf') && cp.traitAdd[0] !== 'Werewolf') { cp.werewolf = i ? 'WerewolfBear' : 'Werewolf'; if (i) cp.injection = 'WerewolfMetabolic'; else cp.injections = ['WerewolfPackInstinct', 'WerewolfCorrosiveBite']; }
 
     if (c.sub?.horseman.canAdd && !c.sub.horseman.obj) cp.horseman = true;
