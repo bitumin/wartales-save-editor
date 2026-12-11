@@ -24,7 +24,7 @@
 import { pack, setVarint, unpack } from '../codec.js';
 import { RESOURCE_LABEL, UNIT_RANK_NAMES, WEREWOLF_INJECTIONS, isMountClass, itemSubclassFor } from '../catalog.js';
 import { buildModel } from './model.js';
-import { PLAGUED_CLASS, registerPlaguedClass } from './hxbit.js';
+import { PLAGUED_CLASS, WEREWOLF_CLASS, registerClass, registerPlaguedClass } from './hxbit.js';
 import {
   clearSlot, encodeSlotEntry, fillSlot, findInventory, findResources, nextUid, patchSlotQty, stackFor,
 } from './inventory.js';
@@ -169,7 +169,8 @@ export function applyEdits(srcBody, edits, srcHeader = null) {
       const want = cp.werewolf || null, old = U().sub?.werewolf.kind ?? null;
       const name = k => (k ? `${k} form` : 'none');
       if (!U().sub) err(`${P}: this game version has no separate lycanthrope class`);
-      else if (want !== old && step(() => setWerewolfClass(body, U(), want), `${P}.lycanthropy: ${name(old)} → ${name(want)}`)) {
+      else if (want !== old && (!want || M().header.schemas.has(WEREWOLF_CLASS) || step(() => registerClass(body, WEREWOLF_CLASS), 'Lycanthrope class registered in the save\'s class table'))
+               && step(() => setWerewolfClass(body, U(), want), `${P}.lycanthropy: ${name(old)} → ${name(want)}`)) {
         const gene = want && WEREWOLF_GENES[want];
         const stale = k => (Object.values(WEREWOLF_GENES).includes(k) && k !== gene) || (!want && k === 'WerewolfTransformed');
         for (const k of U().statuses.map(s => s.kind).filter(stale)) step(() => removeStatus(body, U(), k), `${P}: status ${k} removed`);

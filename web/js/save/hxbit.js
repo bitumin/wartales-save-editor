@@ -61,31 +61,51 @@ export function readHeader(body) {
 
 // A class that has never been written to this save is missing from its class
 // table, and the game can't read an object of a class the table doesn't list.
-// The plagued class data (st.unit.UnitClassDataPlagued) declares no field of
-// its own, exactly like the lycanthrope one, so its schema — and the checksum
-// taken over it — are the lycanthrope's; its table id is the one the game
-// leaves free between the base class data and the lycanthrope one.
-export const PLAGUED_CLASS = 'st.unit.UnitClassDataPlagued';
-const PLAGUED_MODEL = 'st.unit.UnitClassDataWerewolf', PLAGUED_AFTER = 'st.unit.UnitClassDataBase';
+// The editor can list two itself, right after the base class data:
+// - the lycanthrope class data (st.unit.UnitClassDataWerewolf), with the
+//   table id, checksum and schema it has in every save that holds one — used
+//   only when the base class data entry is the one those values were read
+//   next to (same id and checksum, i.e. the same class layout);
+// - the plagued class data (st.unit.UnitClassDataPlagued), which declares no
+//   field of its own, exactly like the lycanthrope one, so its schema — and
+//   the checksum taken over it — are the lycanthrope's; its table id is the
+//   one the game leaves free between the base class data and the lycanthrope.
+export const PLAGUED_CLASS = 'st.unit.UnitClassDataPlagued', WEREWOLF_CLASS = 'st.unit.UnitClassDataWerewolf';
+const CLASS_AFTER = 'st.unit.UnitClassDataBase';
+const BASE_REF = { id: 476, checksum: 1796962856 };
+const WEREWOLF_REF = {
+  checksum: 390523822,
+  schema: Uint8Array.from('01000305756e6974056b696e6403060873742e556e697404'.match(/../g), x => parseInt(x, 16)),
+};
+const REGISTRABLE = { [WEREWOLF_CLASS]: 2, [PLAGUED_CLASS]: 1 };     // id offset from the base class data
 
-// Where and how the plagued class would be registered, or null when this save
-// doesn't allow it (already there, or its table isn't laid out as expected).
-function plaguedRegistration(body) {
+// Where and how a class would be registered, or null when this save doesn't
+// allow it (already there, or its table isn't laid out as expected).
+function classRegistration(body, name) {
   const h = readHeader(body);
-  if (h.schemas.has(PLAGUED_CLASS)) return null;
-  const at = h.table.findIndex(e => e.name === PLAGUED_AFTER), model = h.table.findIndex(e => e.name === PLAGUED_MODEL);
-  if (at < 0 || model < 0) return null;
-  const id = h.table[at].id + 1;
-  if (h.table[model].id !== id + 1 || h.table.some(e => e.id === id)) return null;
+  if (!REGISTRABLE[name] || h.schemas.has(name)) return null;
+  const at = h.table.findIndex(e => e.name === CLASS_AFTER), model = h.table.findIndex(e => e.name === WEREWOLF_CLASS);
+  if (at < 0) return null;
+  const id = h.table[at].id + REGISTRABLE[name];
+  if (h.table.some(e => e.id === id)) return null;
   const starts = h.table.map(e => h.schemas.get(e.name).start).concat(h.contentStart);
-  return { h, at, id, checksum: h.table[model].checksum, schema: body.slice(starts[model], starts[model + 1]), schemaAt: starts[at + 1] };
+  let checksum, schema;
+  if (model >= 0) {
+    if (h.table[model].id !== h.table[at].id + REGISTRABLE[WEREWOLF_CLASS]) return null;
+    checksum = h.table[model].checksum; schema = body.slice(starts[model], starts[model + 1]);
+  } else {
+    if (h.table[at].id !== BASE_REF.id || h.table[at].checksum !== BASE_REF.checksum) return null;
+    ({ checksum, schema } = WEREWOLF_REF);
+  }
+  return { h, at, id, checksum, schema, schemaAt: starts[at + 1] };
 }
-export const canRegisterPlaguedClass = body => { try { return !!plaguedRegistration(body); } catch { return false; } };
+export const canRegisterClass = (body, name) => { try { return !!classRegistration(body, name); } catch { return false; } };
+export const canRegisterPlaguedClass = body => canRegisterClass(body, PLAGUED_CLASS);
 
-// Add the plagued class to the save's class table and schema block.
-export function registerPlaguedClass(body) {
-  const r = plaguedRegistration(body);
-  if (!r) throw new Error('this save\'s class table can\'t take the plagued class');
+// Add the class to the save's class table and schema block.
+export function registerClass(body, name) {
+  const r = classRegistration(body, name);
+  if (!r) throw new Error(`this save's class table can't take ${name}`);
   // walk the table again for byte positions: name, id (2 bytes), checksum (4 bytes) per entry
   let p = readString(body, 0)[1] + 1;
   for (let i = 0; i <= r.at; i++) p = readString(body, p)[1] + 6;
@@ -97,10 +117,11 @@ export function registerPlaguedClass(body) {
   // back to front, so earlier offsets stay valid
   body = spliceBytes(body, r.schemaAt, r.schemaAt, r.schema);
   body = spliceBytes(body, lenOff, r.h.schemaStart, encodeVarint(r.h.contentStart - r.h.schemaStart + r.schema.length));
-  body = spliceBytes(body, p, p, concatBytes([encodeString(PLAGUED_CLASS), entry]));
+  body = spliceBytes(body, p, p, concatBytes([encodeString(name), entry]));
   readHeader(body);                                           // must still parse
   return { body };
 }
+export const registerPlaguedClass = body => registerClass(body, PLAGUED_CLASS);
 
 function readTypeDesc(b, p) {
   let ix; [ix, p] = readVarint(b, p);
