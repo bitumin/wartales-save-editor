@@ -11,7 +11,7 @@ import {
 import { anyWidthRange, capped, GAME, LIMITS } from '../limits.js';
 import { varintWidth } from '../codec.js';
 import { sumUpgrades } from '../save/unit.js';
-import { UNIT_INT_FIELDS, copyBlocker, slotBlocked, subclassRemovalBlocker, traitRemovalBlocker } from '../save/unit-edit.js';
+import { UNIT_INT_FIELDS, slotBlocked, subclassRemovalBlocker, traitRemovalBlocker } from '../save/unit-edit.js';
 import { chipEditor, pendingChips } from './chips.js';
 import { changedValue, checkbox, field, heading, help, intInput, trackedSelect } from './fields.js';
 import { picker } from './picker.js';
@@ -543,17 +543,7 @@ export class UnitCard extends HTMLElement {
     const blocker = this.ctx.removalBlocker;
     const remove = checkbox(false, { data: { role: 'remove' }, disabled: !!blocker });
     remove.addEventListener('change', () => this.classList.toggle('removing', remove.checked));
-    // Horses and ponies can be added to the party as a copy of this one.
-    let copy = null;
-    if (isMountClass(c.kind) || c.kind === 'Pony') {
-      const why = copyBlocker(c);
-      const box = checkbox(false, { data: { role: 'copy' }, disabled: !!why });
-      copy = el('label', { title: why ? `Can't be copied: ${why}`
-          : 'Adds another animal like this one to the party (same class, level, traits and looks, after the edits on this card). It joins the roster without a camp spot: place it from the camp\'s reserve in-game. Give it its own class, traits or rider after applying.' },
-        box, ' Add a copy to the party');
-    }
     return el('div', { class: 'actions' },
-      copy,
       el('label', { class: 'danger-label', title: canReset
           ? 'Like the in-game respec: refund aptitude, clear stat bonuses and learnt skills, and revert to the base class (or unequip everything if you also pick a new class)'
           : 'Stat bonuses not located — reset unavailable' },
@@ -650,7 +640,6 @@ export class UnitCard extends HTMLElement {
     }
     if (q('reset')[0]?.checked) set('resetBuild', true);
     if (q('remove')[0]?.checked) set('remove', true);
-    else if (q('copy')[0]?.checked) set('copies', 1);
     return any ? out : null;
   }
 }

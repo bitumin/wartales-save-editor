@@ -218,28 +218,6 @@ for (const f of files) {
         console.log(`    ✗ mounts · ${name}: ${[...r.errors, ...v.lines.filter(l => !l.ok).map(l => l.msg), ...lost.map(n => `${n} lost`), ...twice.map(n => `${n} has two riders`)].join('; ')}`);
       }
     }
-    // Copies: every horse and pony twice; the result must read exactly, hold
-    // the new units, and take a second round of edits (mounting a copy).
-    {
-      const animals = comps.filter(c => isMountClass(c.kind) || c.kind === 'Pony');
-      const e1 = { ...blank(), companions: animals.map(c => cp(c, { copies: 2 })) };
-      const r1 = applyEdits(body, e1, state.header);
-      const v1 = await packAndVerify(state, r1.body, e1, r1.placements, r1.header);
-      const then = partyUnits(buildModel(r1.body));
-      const fresh = then.filter(c => !comps.some(x => x.uid === c.uid));
-      const sameAsSource = fresh.every(c => { const src = animals.find(a => a.name === c.name && a.kind === c.kind); return src && summarize({ ...c, flags: src.flags }) === summarize(src); });
-      const uids = new Set(buildModel(r1.body).objects.map(o => o.uid));
-      const steed = fresh.find(c => isMountClass(c.kind));
-      const e2 = { ...blank(), companions: steed ? [cp(riders[0], { mount: steed.uid })] : [] };
-      const r2 = applyEdits(r1.body, e2, r1.header);
-      const v2 = await packAndVerify(state, r2.body, e2, r2.placements, r2.header);
-      scenarios.push(['copies']); checks += v1.lines.length + v2.lines.length;
-      const errs = [...r1.errors, ...r2.errors, ...[...v1.lines, ...v2.lines].filter(l => !l.ok).map(l => l.msg)];
-      if (fresh.length !== animals.length * 2) errs.push(`${fresh.length} new units, expected ${animals.length * 2}`);
-      if (!sameAsSource) errs.push('a copy differs from its source');
-      if (uids.size !== buildModel(r1.body).objects.length) errs.push('duplicate uids');
-      if (errs.length) { bad++; console.log(`    ✗ mounts · copies: ${errs.join('; ')}`); }
-    }
     // Two steps: a rider loses the class (its horse is then stored further on
     // in the save), then gets it back and mounts again.
     const back = riders.find(c => c.mount);

@@ -22,7 +22,7 @@
 // }
 
 import { pack, setVarint, unpack } from '../codec.js';
-import { RESOURCE_LABEL, UNIT_FLAG_BITS, UNIT_RANK_NAMES, WEREWOLF_INJECTIONS, isAnimalClass, isMountClass, itemSubclassFor } from '../catalog.js';
+import { RESOURCE_LABEL, UNIT_RANK_NAMES, WEREWOLF_INJECTIONS, isMountClass, itemSubclassFor } from '../catalog.js';
 import { buildModel } from './model.js';
 import { PLAGUED_CLASS, registerPlaguedClass } from './hxbit.js';
 import {
@@ -32,7 +32,7 @@ import { partyUnits, sumUpgrades } from './unit.js';
 import {
   addTrait, baseClassOf, rewriteJobTrait, setJobLevel, setJobRef, clearCompanionEquipment, equipNewItem, patchCompanionInt, patchCompanionRank,
   patchEquipmentInt, patchProfession, removeTrait, removeUnit, resetCompanionBuild, rewriteClass,
-  rewriteEquipmentKind, addStatus, removeStatus, setHorsemanClass, setHorsemanSkills, setMount, clearMounts, setTraitLevel, copyUnit, cancelHorsemanGoal, setPlaguedClass, PLAGUED_STATUS, setSkillLevel, setWerewolfClass, WEREWOLF_GENES, setLearntSkills, setUnitFlags, setUnitPersonality, setUnitTitle, setUpgradeTotal,
+  rewriteEquipmentKind, addStatus, removeStatus, setHorsemanClass, setHorsemanSkills, setMount, clearMounts, setTraitLevel, cancelHorsemanGoal, setPlaguedClass, PLAGUED_STATUS, setSkillLevel, setWerewolfClass, WEREWOLF_GENES, setLearntSkills, setUnitFlags, setUnitPersonality, setUnitTitle, setUpgradeTotal,
   unequipItem,
 } from './unit-edit.js';
 import {
@@ -321,19 +321,6 @@ export function applyEdits(srcBody, edits, srcHeader = null) {
     }
   }
 
-  // 4b. Copies of party animals, taken after the unit's own edits.
-  const copied = [];
-  for (const cp of edits.companions.filter(c => c.copies && !c.remove)) {
-    const P = cp.label ?? cp.name, n = Number(cp.copies);
-    if (!Number.isInteger(n) || n < 1 || n > 5) { err(`${P}: ${cp.copies} copies out of range (1–5)`); continue; }
-    for (let i = 0; i < n; i++) {
-      const u = unitByUid(Number(cp.key));
-      if (!u) { err(`${P}: not found (copy)`); break; }
-      if (!isAnimalClass(u.kind)) { err(`${P}: only animals can be copied`); break; }
-      if (!step(() => copyUnit(body, u), r => { copied.push({ uid: r.uid, of: u.uid, kind: u.kind }); return `${P}: copy added to the camp reserve (unit #${r.uid})`; })) break;
-    }
-  }
-
   // 5. Roster removals, after all unit edits.
   for (const cp of edits.companions.filter(c => c.remove)) {
     const u = unitByUid(Number(cp.key));
@@ -442,10 +429,6 @@ export async function packAndVerify(state, body, edits, placements = [], header 
     const P = cp.label ?? cp.name;
     const rt = party.find(c => c.uid === Number(cp.key));
     if (cp.remove) { check(!rt, `${P}: removed from the party`); continue; }
-    if (cp.copies && rt) {
-      const twins = party.filter(c => c.uid !== rt.uid && c.where === 'roster' && c.name === rt.name && c.kind === rt.kind && (c.flags & (1 << UNIT_FLAG_BITS.CampReserve)));
-      check(twins.length >= Number(cp.copies), `${P}: ${twins.length} cop${twins.length === 1 ? 'y' : 'ies'} on the roster`, cp.copies);
-    }
     if (!rt) { check(false, `${P}: unit not found after patch`); continue; }
     if (cp.flags != null) check((rt.flags >>> 0) === (cp.flags >>> 0), `${P}.flags: ${hex(rt.flags)}`, hex(cp.flags));
     if (cp.personality != null) check(rt.personality === cp.personality, `${P}.personality: ${rt.personality}`, cp.personality);
