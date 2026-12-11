@@ -301,10 +301,10 @@ inventory-view { display: block; }
 .inv-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-bottom: 8px; }
 .inv-controls input[type=search] { max-width: 240px; }
 .inv-controls select { max-width: 180px; }
-table.inv td:nth-child(2) { width: 150px; }
+table.inv td:nth-child(2) { width: 190px; }
 table.inv td:nth-child(3) { width: 24px; text-align: center; }
 table.inv tbody tr:hover { background: rgba(201,165,92,.04); }
-.gear-nums { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.gear-nums { display: grid; grid-template-columns: 1fr 1fr auto 1fr; gap: 4px; align-items: center; }
 .inv-add { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 10px; }
 .inv-add item-picker { width: 340px; max-width: 100%; }
 
@@ -352,14 +352,15 @@ table.inv tbody tr:hover { background: rgba(201,165,92,.04); }
 .horse-tree { margin-top: 6px; }
 .chip-star { background: none; border: none; padding: 0 0 0 5px; color: var(--text-faint); font-size: 13px; line-height: 1; height: auto; opacity: .45; }
 .chip-star:hover:not(:disabled) { background: none; opacity: 1; }
-.chip-level { background: none; border: none; padding: 0 0 0 6px; color: var(--text-faint); font-size: 11px; line-height: 1; height: auto; font-variant-numeric: tabular-nums; }
+.chip-level { background: none; border: none; padding: 0 0 0 6px; color: var(--warn); font-size: 12px; line-height: 1; height: auto; font-variant-numeric: tabular-nums; }
 .chip-level:hover:not(:disabled) { background: none; color: var(--text); }
-.chip[data-level-dirty] .chip-level { color: var(--warn); }
+.chip[data-level-dirty] .chip-level { text-decoration: underline; }
 .chip-star[aria-pressed="true"] { color: var(--warn); opacity: 1; }
 .chip.goal { border-style: dashed; }
 .subclasses { align-items: start; }
 .subclass .subclass-name { overflow: visible; }
 .subclass select + select { margin-top: 4px; }
+.injections { display: grid; gap: 2px; margin-top: 6px; }
 @media (max-width: 720px) { .grid.g3.subclasses { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 
 /* (?) help: a small round button; its text opens in a popover placed by fields.js. */
@@ -369,3 +370,4 @@ table.inv tbody tr:hover { background: rgba(201,165,92,.04); }
 .help-btn:hover, .help-btn:focus-visible, .help-btn[aria-expanded="true"] { color: var(--accent-bright); border-color: var(--accent); }
 .help-pop { position: fixed; inset: auto; margin: 0; max-width: min(340px, calc(100vw - 16px)); padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: 6px;
   background: var(--surface); color: var(--text); box-shadow: var(--shadow); font: 400 12px/1.45 var(--sans); letter-spacing: 0; text-transform: none; white-space: normal; }
+

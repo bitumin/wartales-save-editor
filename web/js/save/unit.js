@@ -197,8 +197,10 @@ function unitComp(m, u, rosterItem, idx) {
   c.statuses = c.status_off == null ? [] : refArray(m, c.status_off).items.map(it => ({
     kind: it.obj ? str(m, fieldOff(it.obj, 'kind')) : null, start_off: it.start, next_off: it.end, isRef: !it.def,
   }));
-  // A lycanthrope's injection: the one status of type WerewolfInjection it carries.
-  c.injection = c.statuses.find(s => INJECTIONS.has(s.kind))?.kind ?? null;
+  // A lycanthrope's injections: its statuses of type WerewolfInjection. The
+  // game's own injecting swaps one for another, so saves hold at most one.
+  c.injections = c.statuses.filter(s => INJECTIONS.has(s.kind)).map(s => s.kind);
+  c.injection = c.injections[0] ?? null;
   c.flags_off = F('flags');
   let fe; [c.flags, fe] = readVarint(m.body, c.flags_off);
   c.flags_width = fe - c.flags_off;

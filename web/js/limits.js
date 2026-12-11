@@ -76,7 +76,7 @@ export const GAME = {
   unitLevel:   [1, 15],
   jobLevel:    [0, 5],
   pathLevel:   [0, 12],
-  itemLevel:   [1, 15],
+  itemLevel:   [1, 17],   // MaxLevelGroups: gear drops up to level 16, 17 on the hardest difficulty
   itemQuality: [0, 3],
 };
 export const capped = (cur, game, parser) =>

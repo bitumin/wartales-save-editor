@@ -42,7 +42,7 @@ export class InventoryView extends HTMLElement {
       el('div', { class: 'inv-controls' }, this.filter, this.category,
         el('label', { class: 'small' }, this.onlyChanged, ' changed only'), this.count),
       el('table', { class: 'inv' },
-        el('thead', null, el('tr', null, el('th', { text: 'Item' }), el('th', { text: 'Amount / Lv · Q' }), el('th'))),
+        el('thead', null, el('tr', null, el('th', { text: 'Item' }), el('th', { text: 'Amount / Lv · Q · pieces' }), el('th'))),
         this.tbody, this.addRows),
       el('div', { class: 'inv-add' }, this.adder, this.free,
         help('New items go into free slots. Gear starts at the level and quality you set.')));
@@ -59,11 +59,23 @@ export class InventoryView extends HTMLElement {
           { ...attrs, data: { ...attrs.data, field: 'level' }, 'aria-label': 'level', title: 'Item level' }),
         (qmax === 0 && !q) ? el('span', { class: 'muted', text: '—', title: "Legendary items can't be improved" })
           : intInput(q, anyWidthRange(capped(q, [0, qmax], LIMITS.itemQuality)),
-              { ...attrs, data: { ...attrs.data, field: 'quality' }, 'aria-label': 'quality', title: 'Quality: 0 = base, 1–3 = stars' }));
+              { ...attrs, data: { ...attrs.data, field: 'quality' }, 'aria-label': 'quality', title: 'Quality: 0 = base, 1–3 = stars' }),
+        // Gear never stacks, so a number of pieces means that many slots: for a
+        // new row how many to add, for an existing one how many more like it.
+        el('span', { class: 'muted small', text: s ? '+' : '×' }),
+        this.countInput(s ? 0 : 1, s ? 0 : 1, { data: s ? { role: 'inv-more', slot: String(s.index), name: kind } : { role: 'inv-count' },
+          'aria-label': s ? 'more pieces' : 'pieces',
+          title: s ? 'Add this many more pieces like this one (same level and quality); each takes a free slot' : 'How many pieces to add; each takes a free slot' }));
     }
     const qty = s ? s.qty : 1;
     const range = anyWidthRange([1, LIMITS.quantity[1]]);
     return intInput(qty, range, { ...attrs, data: { ...attrs.data, field: 'qty' }, 'aria-label': 'quantity', title: 'Quantity' });
+  }
+
+  countInput(value, min, attrs) {
+    const inp = intInput(value, anyWidthRange([min, 99]), attrs);
+    inp.addEventListener('input', () => this.updateFree());
+    return inp;
   }
 
   itemRow(s) {
@@ -101,12 +113,15 @@ export class InventoryView extends HTMLElement {
   freeSlots() {
     const empty = this.inv.slots.filter(s => s.empty).length;
     const removing = this.querySelectorAll('[data-role="inv-remove"]:checked').length;
-    return empty + removing - [...this.addRows.children].filter(r => !r.dataset.merge).length;
+    const pieces = sel => [...this.querySelectorAll(sel)].reduce((n, i) => n + (Math.max(0, Math.floor(Number(i.value))) || 0), 0);
+    const plain = [...this.addRows.children].filter(r => !r.dataset.merge && !r.querySelector('[data-role="inv-count"]')).length;
+    return empty + removing - plain - pieces('[data-role="inv-count"]') - pieces('[data-role="inv-more"]');
   }
 
   updateFree() {
     const free = this.freeSlots();
     this.free.textContent = `${free} free slot${free === 1 ? '' : 's'}`;
+    this.free.classList.toggle('warn-text', free < 0);
     this.adder.querySelector('button').disabled = free <= 0;
     this.adder.title = free <= 0 ? 'No free slots — remove an item first' : '';
   }
@@ -142,9 +157,16 @@ export class InventoryView extends HTMLElement {
     for (const row of this.addRows.rows) {
       const num = f => { const i = row.querySelector(`[data-field="${f}"]`); return i ? Number(i.value) : undefined; };
       const kind = row.dataset.addKind;
-      inventoryAdd.push(itemSubclassFor(kind) === 'Item'
-        ? { inv: this.inv.id, kind, qty: num('qty') }
-        : { inv: this.inv.id, kind, level: num('level'), quality: num('quality') ?? 0 });
+      if (itemSubclassFor(kind) === 'Item') { inventoryAdd.push({ inv: this.inv.id, kind, qty: num('qty') }); continue; }
+      const n = Math.max(1, Math.floor(Number(row.querySelector('[data-role="inv-count"]')?.value)) || 1);
+      for (let i = 0; i < n; i++) inventoryAdd.push({ inv: this.inv.id, kind, level: num('level'), quality: num('quality') ?? 0 });
+    }
+    // More pieces like an existing one, at the level and quality now in its row.
+    for (const inp of this.querySelectorAll('[data-role="inv-more"]')) {
+      const n = Math.floor(Number(inp.value)) || 0, row = inp.closest('tr');
+      if (n <= 0 || row.querySelector('[data-role="inv-remove"]')?.checked) continue;
+      const num = f => Number(row.querySelector(`[data-role="inv-item"][data-field="${f}"]`)?.value ?? 0);
+      for (let i = 0; i < n; i++) inventoryAdd.push({ inv: this.inv.id, kind: inp.dataset.name, level: num('level') || 1, quality: num('quality') });
     }
     return { inventory, inventoryAdd };
   }

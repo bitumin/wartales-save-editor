@@ -15,7 +15,7 @@ import { picker } from './picker.js';
 //          each chip (data-star '1' | '0'), e.g. an upgraded skill
 // level:   optional { max: id → number of levels (≤ 1: none), of: id → current
 //          0-based level, title } — a button on each chip that steps through
-//          the levels (data-level, 0-based), e.g. a levelled trait
+//          the levels (data-level: 0 = ☆, then one ★ per level), e.g. a horse trait
 export function chipEditor({ items, groups, label, hint = () => '', role, max, placeholder, onChange, star = null, level = null, title = null }) {
   const list = el('div', { class: 'chips', data: { chips: role } });
   const titleFor = id => (label(id) === id ? id : `${label(id)} · ${id}`) + (title?.(id) ? ` — ${title(id)}` : '');
@@ -39,7 +39,7 @@ export function chipEditor({ items, groups, label, hint = () => '', role, max, p
       const n = level?.max(id) || 1;
       if (n <= 1) return;
       const lb = el('button', { type: 'button', class: 'chip-level', title: level.title });
-      const paint = () => { lb.textContent = `Lv ${Number(c.dataset.level) + 1}`; c.toggleAttribute('data-level-dirty', c.dataset.level !== c.dataset.levelOrig); };
+      const paint = () => { lb.textContent = Number(c.dataset.level) ? '★'.repeat(Number(c.dataset.level)) : '☆'; c.toggleAttribute('data-level-dirty', c.dataset.level !== c.dataset.levelOrig); };
       c.dataset.level = c.dataset.levelOrig = String(mode === 'existing' ? Math.max(0, level.of(id) || 0) : 0);
       lb.addEventListener('click', () => { c.dataset.level = String((Number(c.dataset.level) + 1) % Math.max(n, Number(c.dataset.levelOrig) + 1)); paint(); onChange(); });
       c._paintLevel = paint;

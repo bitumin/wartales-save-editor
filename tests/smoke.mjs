@@ -129,7 +129,7 @@ for (const f of files) {
     cp.traitAdd = [allTraits.find(t => !have.has(t) && !/^Tavern/.test(t))];
     // Subclasses (1.0.49836+): a lycanthrope form and the horseman class.
     if (i >= 2 && c.sub?.plagued?.canAdd && !c.sub.plagued.obj && !c.sub.werewolf.kind) cp.plagued = i % 2 ? 'mad' : 'dormant';
-    else if (c.sub?.werewolf.canAdd && !c.sub.werewolf.kind && !have.has('Werewolf') && cp.traitAdd[0] !== 'Werewolf') { cp.werewolf = i ? 'WerewolfBear' : 'Werewolf'; cp.injection = i ? 'WerewolfMetabolic' : 'WerewolfPackInstinct'; }
+    else if (c.sub?.werewolf.canAdd && !c.sub.werewolf.kind && !have.has('Werewolf') && cp.traitAdd[0] !== 'Werewolf') { cp.werewolf = i ? 'WerewolfBear' : 'Werewolf'; if (i) cp.injection = 'WerewolfMetabolic'; else cp.injections = ['WerewolfPackInstinct', 'WerewolfCorrosiveBite']; }
 
     if (c.sub?.horseman.canAdd && !c.sub.horseman.obj) cp.horseman = true;
     if (cp.horseman || c.sub?.horseman.obj) cp.horsemanSkills = { levels: { CrucialPrep: 2, SteelBulwark: 1, PreciseMomentum: 1, SupremeKnight: 0 }, active: ['CrucialPrep', 'PreciseMomentum'] };

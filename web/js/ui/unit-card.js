@@ -109,12 +109,14 @@ export class UnitCard extends HTMLElement {
     wolf.title = !w.kind && !w.canAdd ? 'This save holds no lycanthrope yet, so the editor has nothing to model the data on.'
       : 'Lycanthrope form the unit can turn into. Sets the class data, the gene status (Gamma: Lycanthrope, Beta: Hypertrophied) and the Werewolf trait together.'
         + (wolfBlock ? ` Can't be removed: ${wolfBlock}.` : '');
-    const inject = trackedSelect([
-      option('', 'No injection'),
-      ...WEREWOLF_INJECTIONS.map(([id, name]) => option(id, name)),
-    ], c.injection || '', { data: { role: 'injection' } });
-    inject.title = 'The injection a lycanthrope carries (one at a time); it grants the skill of the same name.';
-    const syncInject = () => { inject.disabled = !wolf.value; if (!wolf.value) inject.value = ''; };
+    // Injections as tick boxes: the game's own injecting swaps one for
+    // another, the save can hold several (each is a status granting its skill).
+    const boxes = WEREWOLF_INJECTIONS.map(([id, name]) => {
+      const box = checkbox(c.injections.includes(id), { data: { role: 'injection', id } });
+      return el('label', { class: 'check small', title: `${name} (${id}) — grants the skill of the same name` }, box, ` ${name}`);
+    });
+    const inject = el('div', { class: 'injections' }, boxes);
+    const syncInject = () => { for (const b of inject.querySelectorAll('input')) { b.disabled = !wolf.value; if (!wolf.value) b.checked = false; } };
     syncInject();
     wolf.addEventListener('change', () => { syncInject(); this.refreshSlotPickers(); });
     // Plague-ridden: the class data alone is dormant; the madness status makes it the active class.
@@ -183,7 +185,7 @@ export class UnitCard extends HTMLElement {
       el('span', { class: 'field-label subclass-name' }, name, help(helpText)), ctrl, extra);
     return this.section('Subclasses',
       el('div', { class: 'grid g3 subclasses' },
-        col('Lycanthrope', 'The form the unit can turn into, set together with its gene and the Werewolf trait. The injection (one at a time) grants the skill of the same name.', wolf, inject),
+        col('Lycanthrope', 'The form the unit can turn into, set together with its gene and the Werewolf trait. Each injection grants the skill of the same name. In-game a new injection replaces the old one; the editor lets you tick several, which the game itself never produces — test the save.', wolf, inject),
         plague ? col('Plagued', 'Dormant: the unit keeps its normal class. In madness: the plague-ridden class takes over. In-game that also takes the unit\'s weapons off; the editor leaves them. Not available to lycanthropes.', plague) : null,
         col('Horseman', 'Each pill is an unlocked skill, grouped by path in the list. ★ marks it upgraded; ◎ is the goal in progress, and removing that pill cancels the goal. The second list is the horse the unit rides. Switching Horseman off drops the class and its progress.', horse, mount)),
       tree);
@@ -520,7 +522,7 @@ export class UnitCard extends HTMLElement {
     }));
     return this.section('Traits',
       chipEditor({ items, groups: this.traitGroups(), label: traitName, role: 'trait',
-        level: { max: traitLevels, of: id => post.traits.find(t => t.trait_kind === id)?.level, title: 'Trait level — click to step through the levels' },
+        level: { max: traitLevels, of: id => post.traits.find(t => t.trait_kind === id)?.level, title: 'Trait level: ☆ base, then ★ to ★★★ — click to step through' },
         max: LIMITS.traitEntries, placeholder: 'Add a trait…', onChange: () => this.changed() }));
   }
 
@@ -568,7 +570,7 @@ export class UnitCard extends HTMLElement {
     const wolf = q('werewolf')[0]; const wv = wolf && changedValue(wolf); if (wv !== undefined && wv !== false) set('werewolf', wv);
     const horse = q('horseman')[0]; const hv = horse && changedValue(horse); if (hv !== undefined && hv !== false) set('horseman', hv === '1');
     const plv = q('plagued')[0] && changedValue(q('plagued')[0]); if (plv !== undefined && plv !== false) set('plagued', plv);
-    const inj = q('injection')[0]; const iv = inj && wolf?.value ? changedValue(inj) : undefined; if (iv !== undefined && iv !== false) set('injection', iv);
+    const inj = q('injection'); if (wolf?.value && inj.some(b => changedValue(b) !== undefined)) set('injections', inj.filter(b => b.checked).map(b => b.dataset.id));
     if (horse?.value && this.querySelector('[data-role="horse-goal"][data-mode="remove"]')) set('horsemanGoalCancel', true);
     const mount = q('mount')[0]; const mv = mount && horse?.value ? changedValue(mount) : undefined; if (mv !== undefined && mv !== false) set('mount', mv ? Number(mv) : null);
     const hChips = [...this.querySelectorAll('[data-chips="horse-skill"] .chip:not(.goal)')];

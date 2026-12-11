@@ -160,7 +160,7 @@ export function applyEdits(srcBody, edits, srcHeader = null) {
       const t = U().post.traits.find(x => x.kind === 'new' && x.trait_kind === tn);
       if (!t) err(`${P}: no trait ${tn} to set a level on`);
       else if (!Number.isInteger(lv) || lv < 0 || lv > 9) err(`${P}: trait ${tn} level ${lv} out of range`);
-      else if (t.level !== lv) step(() => setTraitLevel(body, U(), tn, lv), `${P}: trait ${tn} level ${t.level + 1} → ${lv + 1}`);
+      else if (t.level !== lv) step(() => setTraitLevel(body, U(), tn, lv), `${P}: trait ${tn} ${t.level}★ → ${lv}★`);
     }
     // Lycanthropy is three things in the save: the class data, the gene status
     // the game derives the form from, and the Werewolf trait (which is what
@@ -197,16 +197,19 @@ export function applyEdits(srcBody, edits, srcHeader = null) {
         if (!want && U().sub.plagued.obj) step(() => setPlaguedClass(body, U(), false), `${P}: plagued class removed`);
       }
     }
-    // Injection: one status of its kind at a time; a unit that is no longer a
-    // lycanthrope loses it (as the game's cure does).
-    if (cp.injection !== undefined || (cp.werewolf !== undefined && !cp.werewolf)) {
+    // Injections: statuses of type WerewolfInjection. `injections` is the full
+    // set wanted (`injection`: a single one or none); a unit that is no longer
+    // a lycanthrope loses them all (as the game's cure does).
+    const injWanted = cp.injections !== undefined ? cp.injections : cp.injection !== undefined ? (cp.injection ? [cp.injection] : []) : undefined;
+    if (injWanted !== undefined || (cp.werewolf !== undefined && !cp.werewolf)) {
       const all = WEREWOLF_INJECTIONS.map(([id]) => id);
-      const want = U().sub?.werewolf.kind ? (cp.injection !== undefined ? cp.injection || null : U().injection) : null;
-      if (want && !all.includes(want)) err(`${P}: '${want}' is not an injection`);
+      const want = U().sub?.werewolf.kind ? injWanted ?? U().injections : [];
+      const bad = want.find(k => !all.includes(k));
+      if (bad) err(`${P}: '${bad}' is not an injection`);
       else {
-        if (cp.injection && !U().sub?.werewolf.kind) err(`${P}: an injection needs a lycanthrope`);
-        for (const k of U().statuses.map(s => s.kind).filter(k => all.includes(k) && k !== want)) step(() => removeStatus(body, U(), k), `${P}: injection ${k} removed`);
-        if (want && !U().statuses.some(s => s.kind === want)) step(() => addStatus(body, U(), want), r => `${P}: injection ${want} added (uid ${r.uid})`);
+        if (injWanted?.length && !U().sub?.werewolf.kind) err(`${P}: an injection needs a lycanthrope`);
+        for (const k of U().statuses.map(s => s.kind).filter(k => all.includes(k) && !want.includes(k))) step(() => removeStatus(body, U(), k), `${P}: injection ${k} removed`);
+        for (const k of want) if (!U().statuses.some(s => s.kind === k)) step(() => addStatus(body, U(), k), r => `${P}: injection ${k} added (uid ${r.uid})`);
       }
     }
     // A goal in progress goes when asked, and always before the class itself is removed.
@@ -441,6 +444,7 @@ export async function packAndVerify(state, body, edits, placements = [], header 
       check((rt.sub.werewolf.kind ?? null) === want, `${P}.lycanthropy: ${rt.sub.werewolf.kind ?? 'none'}`, want ?? 'none');
       if (want) check(rt.statuses.some(s => s.kind === WEREWOLF_GENES[want]) && rt.post.traits.some(t => t.trait_kind === 'Werewolf'), `${P}: lycanthrope gene and trait present`);
     }
+    if (cp.injections !== undefined && rt.sub?.werewolf.kind) check([...rt.injections].sort().join() === [...cp.injections].sort().join(), `${P}.injections: ${rt.injections.join(', ') || 'none'}`, cp.injections.join(', ') || 'none');
     if (cp.injection !== undefined && rt.sub?.werewolf.kind) check((rt.injection ?? null) === (cp.injection || null), `${P}.injection: ${rt.injection ?? 'none'}`, cp.injection || 'none');
     if (cp.plagued !== undefined && rt.sub?.plagued) { const got = !rt.sub.plagued.obj ? '' : rt.statuses.some(x => x.kind === PLAGUED_STATUS) ? 'mad' : 'dormant'; check(got === (cp.plagued || ''), `${P}.plagued: ${got || 'none'}`, cp.plagued || 'none'); }
     if (cp.horsemanGoalCancel && rt.sub?.horseman.obj) check(!rt.sub.horseman.goal_uid && !rt.sub.horseman.target, `${P}: no horseman goal in progress`);
@@ -452,7 +456,7 @@ export async function packAndVerify(state, body, edits, placements = [], header 
     }
     for (const [tn, lv] of Object.entries(cp.traitLevels || {})) {
       const got = rt.post.traits.find(t => t.trait_kind === tn)?.level;
-      check(got === lv, `${P}: trait ${tn} level ${got == null ? '—' : got + 1}`, lv + 1);
+      check(got === lv, `${P}: trait ${tn} ${got ?? '—'}★`, `${lv}★`);
     }
     if (cp.horsemanSkills && rt.sub?.horseman.obj) {
       const h = rt.sub.horseman, { levels, active } = cp.horsemanSkills;
