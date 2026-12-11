@@ -10,7 +10,7 @@ import { findInventories, findResources } from '../save/inventory.js';
 import { partyUnits, rosterRemovalBlocker } from '../save/unit.js';
 import { WANTED_FIELDS, findGameOptions, findProgress, findWanted } from '../save/world.js';
 import { applyEdits, countEdits, packAndVerify } from '../save/apply.js';
-import { changedValue, checkbox, field, floatInput, intInput, isInvalid, resetControl, trackedSelect } from './fields.js';
+import { changedValue, checkbox, field, heading, help, floatInput, intInput, isInvalid, resetControl, trackedSelect } from './fields.js';
 import { chipEditor, pendingChips, resetChips } from './chips.js';
 import { INVENTORY_LABELS } from './options.js';
 import './unit-card.js';
@@ -172,9 +172,8 @@ class WartalesEditor extends HTMLElement {
         option('adaptive', 'Adaptive'),
       ], opts.noScaling ? 'locked' : 'adaptive', { data: { role: 'game-mode' } });
       mode.title = 'Region-locked: each region has fixed enemy levels. Adaptive: enemies scale with your troop.';
-      parts.push(el('div', { class: 'ov-block' }, el('h3', { text: 'Game mode' }),
-        el('div', { class: 'grid g2' }, field('Enemy levels', mode)),
-        el('p', { class: 'hint', text: 'Chosen when the campaign starts. Changing it here rewrites the save and its load-menu entry; check in-game how already-spawned enemies react.' })));
+      parts.push(el('div', { class: 'ov-block' }, heading('h3', 'Game mode', 'Region-locked: each region has fixed enemy levels. Adaptive: enemies scale with your troop. Chosen when the campaign starts; changing it here rewrites the save and its load-menu entry. Check in-game how already-spawned enemies react.'),
+        el('div', { class: 'grid g2' }, field('Enemy levels', mode))));
     }
     if (paths.length) parts.push(el('div', { class: 'ov-block' }, el('h3', { text: 'Paths' }),
       el('table', { class: 'paths' },
@@ -192,15 +191,15 @@ class WartalesEditor extends HTMLElement {
         const req = talentRequires(id);
         return req.length ? `needs ${req.map(itemName).join(', ')}` : '';
       };
-      parts.push(el('div', { class: 'ov-block talents' }, el('h3', { text: 'Troop talents' }),
+      parts.push(el('div', { class: 'ov-block talents' }, heading('h3', 'Troop talents', 'Compendium and path talents. Adding one here skips its cost (Knowledge or path points) and its prerequisites; check them in-game.'),
         chipEditor({ items: progress.learntMeta.map(id => ({ id })), role: 'talent', max: LIMITS.talentEntries,
           groups: other.length ? [...TALENT_GROUPS, ['Other (learnt in this save)', other]] : TALENT_GROUPS,
-          label: itemName, hint, placeholder: 'Learn a talent…', onChange: () => this.refreshStatus() }),
-        el('p', { class: 'hint', text: 'Compendium and path talents. Adding one here skips its cost (Knowledge or path points) and its prerequisites; check them in-game.' })));
+          label: itemName, hint, placeholder: 'Learn a talent…', onChange: () => this.refreshStatus() })));
     }
     if (!parts.length) return null;
-    return this.section('Troop', 'troop', el('div', { class: 'overview' }, parts),
-      el('p', { class: 'muted small', text: 'Hover a field to see its allowed range.' }));
+    const sec = this.section('Troop', 'troop', el('div', { class: 'overview' }, parts));
+    sec.querySelector('summary h2').append(help('Hover a field to see its allowed range.'));
+    return sec;
   }
 
   unitsSection() {

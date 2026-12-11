@@ -8,7 +8,7 @@ import {
 } from '../catalog.js';
 import { anyWidthRange, capped, GAME, LIMITS } from '../limits.js';
 import { slotRemovalBlocker, stackFor } from '../save/inventory.js';
-import { changedValue, checkbox, intInput } from './fields.js';
+import { changedValue, checkbox, help, intInput } from './fields.js';
 import { picker } from './picker.js';
 import { itemGroups, itemOption } from './options.js';
 
@@ -45,7 +45,7 @@ export class InventoryView extends HTMLElement {
         el('thead', null, el('tr', null, el('th', { text: 'Item' }), el('th', { text: 'Amount / Lv · Q' }), el('th'))),
         this.tbody, this.addRows),
       el('div', { class: 'inv-add' }, this.adder, this.free,
-        el('span', { class: 'muted small', text: 'New items go into free slots. Gear starts at the level and quality you set.' })));
+        help('New items go into free slots. Gear starts at the level and quality you set.')));
     this.applyFilter();
     this.updateFree();
   }

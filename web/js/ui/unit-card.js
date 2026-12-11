@@ -13,7 +13,7 @@ import { varintWidth } from '../codec.js';
 import { sumUpgrades } from '../save/unit.js';
 import { UNIT_INT_FIELDS, slotBlocked, subclassRemovalBlocker, traitRemovalBlocker } from '../save/unit-edit.js';
 import { chipEditor, pendingChips } from './chips.js';
-import { changedValue, checkbox, field, intInput, trackedSelect } from './fields.js';
+import { changedValue, checkbox, field, heading, help, intInput, trackedSelect } from './fields.js';
 import { picker } from './picker.js';
 import { SLOT_LABELS, classGroups, itemGroups, itemOption } from './options.js';
 
@@ -60,8 +60,10 @@ export class UnitCard extends HTMLElement {
     for (const type of ['change', 'pick']) this.querySelector('table.equip')?.addEventListener(type, onWeapon);
   }
 
+  // `title` is the heading text, or [text, help] to put a (?) beside it.
   section(title, ...body) {
-    return el('section', { class: 'unit-sec' }, el('h3', { text: title }), body);
+    const [text, helpText] = [].concat(title);
+    return el('section', { class: 'unit-sec' }, heading('h3', text, helpText), body);
   }
 
   renderIdentity() {
@@ -163,17 +165,19 @@ export class UnitCard extends HTMLElement {
       sync();
       tree.querySelector('.chips').append(goal);
     }
-    const treeNote = el('p', { class: 'muted small', text: '★ upgraded · ◎ goal in progress' });
-    const showTree = () => { tree.hidden = treeNote.hidden = !horse.value; };
+    const showTree = () => { tree.hidden = !horse.value; };
     showTree();
     horse.addEventListener('change', () => { showTree(); this.refreshSlotPickers(); });
-    // Each subclass is a small subsection: its title, the selector(s) under it, then anything of its own.
-    const stacked = (name, ctrl, extra, ...body) => el('div', { class: 'subclass stacked' },
-      el('div', { class: 'subclass-name', text: name }), el('div', { class: 'subclass-ctrls' }, ctrl, extra), body);
+    // The three selectors side by side, each under its label; whatever belongs
+    // to one of them (the injection, the horseman pills) sits below.
+    const col = (name, helpText, ctrl, extra) => el('div', { class: 'field subclass' },
+      el('span', { class: 'field-label subclass-name' }, name, help(helpText)), ctrl, extra);
     return this.section('Subclasses',
-      stacked('Lycanthrope', wolf, inject),
-      plague ? stacked('Plagued', plague) : null,
-      stacked('Horseman', horse, null, tree, treeNote));
+      el('div', { class: 'grid g3 subclasses' },
+        col('Lycanthrope', 'The form the unit can turn into, set together with its gene and the Werewolf trait. The injection (one at a time) grants the skill of the same name.', wolf, inject),
+        plague ? col('Plagued', 'Dormant: the unit keeps its normal class. In madness: the plague-ridden class takes over. In-game that also takes the unit\'s weapons off; the editor leaves them. Not available to lycanthropes.', plague) : null,
+        col('Horseman', 'Each pill is an unlocked skill, grouped by path in the list. ★ marks it upgraded; ◎ is the goal in progress, and removing that pill cancels the goal. Switching Horseman off drops the class and its progress.', horse)),
+      tree);
   }
 
   renderProgress() {
@@ -191,14 +195,13 @@ export class UnitCard extends HTMLElement {
       return el('p', { class: 'warn', text: 'Stat bonuses and skills could not be located; editing them and reset are disabled.' });
     const statNames = new Set(BASE_STATS.map(([, a]) => a));
     const extra = c.upgrades.filter(e => !statNames.has(e.a));
-    return this.section('Stats',
+    return this.section(['Stats', 'Total = class base at the unit\'s level + bonus (the editable part). Traits, skills and equipment add more in-game.'],
       el('div', { class: 'grid g6' }, BASE_STATS.map(([, attr]) =>
         el('label', { class: 'field stat' },
           el('span', { class: 'field-label' }, STAT_SHORT[attr], el('span', { class: 'stat-total', data: { total: attr } })),
           intInput(sumUpgrades(c, attr), anyWidthRange(LIMITS.upgradeValue),
             { data: { role: 'stat', attr }, title: `${attr} bonus from level-ups (editable)` }),
           el('span', { class: 'hint stat-base', data: { base: attr } })))),
-      el('p', { class: 'muted small', text: 'Total = class base at the unit\'s level + bonus (the editable part). Traits, skills and equipment add more in-game.' }),
       extra.length ? el('p', { class: 'muted small',
         text: 'Other bonuses (kept): ' + extra.map(e => `${e.a ?? '·'} ${e.v >= 0 ? '+' : ''}${e.v}${e.base ? '' : '*'}`).join(', ') }) : null);
   }
@@ -246,10 +249,9 @@ export class UnitCard extends HTMLElement {
       ['All passive skills', ALL_TREE_SKILLS.filter(isPassiveSkill)],
       ...FACTION_PASSIVE_GROUPS,
     ].filter(Boolean);
-    return this.section('Learnt skills',
+    return this.section(['Learnt skills', 'Includes faction passives (e.g. the Guard\'s Lawful Fervour). Skills from outside the unit\'s class tree are written as-is; check them in-game.'],
       chipEditor({ items: c.learntSkills.map(id => ({ id })), groups, label, hint, role: 'skill',
-        max: LIMITS.skillEntries, placeholder: 'Learn a skill…', onChange: () => this.changed() }),
-      el('p', { class: 'muted small', text: 'Includes faction passives (e.g. the Guard\'s Lawful Fervour). Skills from outside the unit\'s class tree are written as-is; check them in-game.' }));
+        max: LIMITS.skillEntries, placeholder: 'Learn a skill…', onChange: () => this.changed() }));
   }
 
   renderEquipment() {

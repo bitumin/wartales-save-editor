@@ -87,6 +87,28 @@ function flash(inp, msg) {
   setTimeout(() => tip.remove(), 2600);
 }
 
+// A small (?) button that opens its help text in a popup next to it. Helper
+// text lives here rather than in the page, beside the input or title it
+// explains. Closes on Escape or a click elsewhere (a native popover).
+let helpSeq = 0;
+export function help(text) {
+  if (!text) return null;
+  const id = `help-${++helpSeq}`;
+  const pop = el('span', { class: 'help-pop', id, popover: 'auto', role: 'tooltip', text });
+  const btn = el('button', { type: 'button', class: 'help-btn', text: '?', popovertarget: id, 'aria-label': 'Help', 'aria-describedby': id });
+  pop.addEventListener('toggle', e => {
+    if (e.newState !== 'open') return;
+    const b = btn.getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight, pad = 8;
+    const left = Math.max(pad, Math.min(b.left, window.innerWidth - w - pad));
+    const below = b.bottom + 6, top = below + h > window.innerHeight - pad && b.top - 6 - h > pad ? b.top - 6 - h : below;
+    pop.style.left = `${left}px`; pop.style.top = `${top}px`;
+  });
+  return el('span', { class: 'help-wrap' }, btn, pop);
+}
+
+// A heading with its help beside it.
+export const heading = (tag, title, helpText) => el(tag, null, title, help(helpText));
+
 export const field = (label, control, hint) =>
   el('label', { class: 'field' }, el('span', { class: 'field-label', text: label }), control,
      hint ? el('span', { class: 'hint', text: hint }) : null);
