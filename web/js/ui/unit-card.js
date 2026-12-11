@@ -307,7 +307,7 @@ export class UnitCard extends HTMLElement {
   // has been picked for the slot.
   levelInput(cur, attrs, orig = cur) {
     return intInput(cur, anyWidthRange(capped(orig, GAME.itemLevel, LIMITS.itemLevel)),
-      { ...attrs, data: { ...attrs.data, orig: String(orig) } });
+      { title: 'Item level. The game generates gear up to 15; a higher level scales the stats further and still only needs a level-15 unit.', ...attrs, data: { ...attrs.data, orig: String(orig) } });
   }
 
   // Quality stars for `kind`. The range is widened to the stored value only

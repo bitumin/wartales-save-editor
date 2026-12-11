@@ -76,7 +76,10 @@ export const GAME = {
   unitLevel:   [1, 15],
   jobLevel:    [0, 5],
   pathLevel:   [0, 12],
-  itemLevel:   [1, 17],   // MaxLevelGroups: gear drops up to level 16, 17 on the hardest difficulty
+  // No cap: the game only limits the gear it generates (level 15). A higher
+  // level scales the stats along the same curve and still only requires a
+  // level-15 unit. Level 0 or less means "use the default level".
+  itemLevel:   [1, 0x7fffffff],
   itemQuality: [0, 3],
 };
 export const capped = (cur, game, parser) =>

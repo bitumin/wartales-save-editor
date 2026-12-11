@@ -34,7 +34,7 @@ Feature requests that weren't implemented yet because they can't be verified wit
 - Horse looks live in `skinData` (a Dynamic: `coatColor`, optional `coatPattern`, `faceMark`, `legMark`, set by `ent.HorseView.genHorseSkin`). The valid ranges come from the horse prefab (`coatsCount`, the shader's mark count), not from `data.cdb`, so they are not editable yet.
 
 ## Smaller follow-ups
-- Gear level: inputs allow up to 17 (`MaxLevelGroups`: 16, or 17 on the hardest difficulty; `MaxLevelLock` 15 is the unit cap, and a level-16 item still only requires level 15). Stats above level 15 follow the same growth curve; not compared with in-game numbers yet.
+- Gear level: the editor sets no upper limit. The game clamps only what it generates (`getGenItemLevel` → `MaxLevelLock` 15; forge recipes and fixed levels top out at 15; `MaxLevelGroups` 16/17 is the enemy group cap, not an item cap). `Quality.setLevel` and `computeBonus` have no clamp and the required unit level is capped at 15, so higher levels should work as over-levelled gear. **Not loaded in-game yet**; very high levels may overflow the stat numbers.
 - Gear pieces in an inventory: the editor adds each piece as its own slot. `st.Item.canStack` compares only kind and flags when both items are gear, so the game may be able to stack identical gear in one slot (`qty` > 1); every gear slot in the sample saves has `qty` 1, so stacks aren't written.
 - Extra equipment slots `trinket2` / `trinket3` are never filled in the sample saves, so which items they accept is unknown and the editor doesn't offer equipping them.
 - Roster removal is refused in every sample save: every unit is referenced elsewhere (relationships, counters, history). Supporting it would mean also cleaning up or redirecting those references.
