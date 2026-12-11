@@ -56,7 +56,7 @@ export class InventoryView extends HTMLElement {
       const qmax = itemQualityMax(kind);
       return el('span', { class: 'gear-nums' },
         intInput(lv, anyWidthRange(capped(lv, GAME.itemLevel, LIMITS.itemLevel)),
-          { ...attrs, data: { ...attrs.data, field: 'level' }, 'aria-label': 'level', title: 'Item level. The game generates gear up to 15; a higher level scales the stats further and still only needs a level-15 unit.' }),
+          { ...attrs, data: { ...attrs.data, field: 'level' }, 'aria-label': 'level', title: 'Item level. The game generates gear up to 15; a higher level scales the stats further (about 25% a level) and still only needs a level-15 unit. The editor stops at 40 to keep the numbers well inside what the game can hold.' }),
         (qmax === 0 && !q) ? el('span', { class: 'muted', text: '—', title: "Legendary items can't be improved" })
           : intInput(q, anyWidthRange(capped(q, [0, qmax], LIMITS.itemQuality)),
               { ...attrs, data: { ...attrs.data, field: 'quality' }, 'aria-label': 'quality', title: 'Quality: 0 = base, 1–3 = stars' }),

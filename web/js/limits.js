@@ -76,10 +76,13 @@ export const GAME = {
   unitLevel:   [1, 15],
   jobLevel:    [0, 5],
   pathLevel:   [0, 12],
-  // No cap: the game only limits the gear it generates (level 15). A higher
-  // level scales the stats along the same curve and still only requires a
-  // level-15 unit. Level 0 or less means "use the default level".
-  itemLevel:   [1, 0x7fffffff],
+  // The game only limits the gear it generates (level 15); a higher level
+  // scales the stats along the same curve and still only requires a level-15
+  // unit. Stats grow about 25% a level, so the editor stops at 40: there the
+  // largest bonus of any item is about a million, some 2000 times below what
+  // a 32-bit integer holds (one alone would overflow past level 70). Level 0
+  // or less means "use the default level".
+  itemLevel:   [1, 40],
   itemQuality: [0, 3],
 };
 export const capped = (cur, game, parser) =>
