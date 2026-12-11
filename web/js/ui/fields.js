@@ -81,7 +81,7 @@ export function resetControl(ctrl) {
   else ctrl.value = ctrl.dataset.orig;
 }
 
-function flash(inp, msg) {
+export function flash(inp, msg) {
   const tip = el('span', { class: 'clamp-tip', text: msg, role: 'status' });
   inp.insertAdjacentElement('afterend', tip);
   setTimeout(() => tip.remove(), 2600);

@@ -8,7 +8,7 @@ import {
 } from '../catalog.js';
 import { anyWidthRange, capped, GAME, LIMITS } from '../limits.js';
 import { slotRemovalBlocker, stackFor } from '../save/inventory.js';
-import { changedValue, checkbox, help, intInput } from './fields.js';
+import { changedValue, checkbox, flash, help, intInput } from './fields.js';
 import { picker } from './picker.js';
 import { itemGroups, itemOption } from './options.js';
 
@@ -74,7 +74,7 @@ export class InventoryView extends HTMLElement {
 
   countInput(value, min, attrs) {
     const inp = intInput(value, anyWidthRange([min, 99]), attrs);
-    inp.addEventListener('input', () => this.updateFree());
+    inp.addEventListener('input', () => this.updateFree(inp));
     return inp;
   }
 
@@ -113,12 +113,25 @@ export class InventoryView extends HTMLElement {
   freeSlots() {
     const empty = this.inv.slots.filter(s => s.empty).length;
     const removing = this.querySelectorAll('[data-role="inv-remove"]:checked').length;
-    const pieces = sel => [...this.querySelectorAll(sel)].reduce((n, i) => n + (Math.max(0, Math.floor(Number(i.value))) || 0), 0);
+    // "+N more" on a row that is being removed adds nothing.
+    const pieces = sel => [...this.querySelectorAll(sel)].filter(i => !i.closest('tr').querySelector('[data-role="inv-remove"]:checked'))
+      .reduce((n, i) => n + (Math.max(0, Math.floor(Number(i.value))) || 0), 0);
     const plain = [...this.addRows.children].filter(r => !r.dataset.merge && !r.querySelector('[data-role="inv-count"]')).length;
     return empty + removing - plain - pieces('[data-role="inv-count"]') - pieces('[data-role="inv-more"]');
   }
 
-  updateFree() {
+  // Pieces can't outnumber the free slots: the excess comes back off the
+  // field just typed in, then off the others (last first).
+  updateFree(typed) {
+    const counts = [...this.querySelectorAll('[data-role="inv-more"], [data-role="inv-count"]')].reverse();
+    for (const inp of typed ? [typed, ...counts.filter(i => i !== typed)] : counts) {
+      const over = -this.freeSlots();
+      if (over <= 0) break;
+      const min = inp.dataset.role === 'inv-count' ? 1 : 0, cur = Math.floor(Number(inp.value)) || 0;
+      if (cur <= min) continue;
+      inp.value = String(Math.max(min, cur - over));
+      flash(inp, 'No more free slots — remove an item first');
+    }
     const free = this.freeSlots();
     this.free.textContent = `${free} free slot${free === 1 ? '' : 's'}`;
     this.free.classList.toggle('warn-text', free < 0);
