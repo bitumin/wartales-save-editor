@@ -8,7 +8,7 @@
 #   ./deploy.sh --allow-dirty   deploy with uncommitted changes to tracked files
 #
 # The smoke test runs on the .dat saves in $WARTALES_SAVES (default: the repo root).
-# Requires: Node 18+ (npx), and `npx wrangler login` once.
+# Requires: Node 22+ (npm), and `npx wrangler login` once.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -80,7 +80,10 @@ grep -q "content=\"$build_id\"" "$DIST/index.html" || { echo "Build id not stamp
 node tests/check-imports.mjs "$DIST"
 echo "    $(find "$DIST" -type f | wc -l | tr -d ' ') files, $(du -sh "$DIST" | cut -f1)"
 
-deploy_cmd=(npx -y wrangler@4 pages deploy "$DIST"
+# Wrangler comes from package-lock.json, never from whatever is newest.
+[[ -x node_modules/.bin/wrangler ]] || npm ci --ignore-scripts --no-audit --no-fund
+
+deploy_cmd=(npx --no-install wrangler pages deploy "$DIST"
   --project-name "$PROJECT"
   --branch "$cf_branch"
   --commit-hash "$commit"

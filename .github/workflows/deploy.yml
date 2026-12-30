@@ -34,8 +34,13 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - name: Test and deploy
-        run: ./deploy.sh
+      - name: Install Wrangler (locked version, no install scripts)
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Test
+        run: ./deploy.sh --dry-run
+      # The only step that sees the Cloudflare token.
+      - name: Deploy
+        run: ./deploy.sh --skip-tests
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
