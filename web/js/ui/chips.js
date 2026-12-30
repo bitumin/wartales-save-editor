@@ -87,11 +87,14 @@ export function chipEditor({ items, groups, label, hint = () => '', role, max, p
     action: true, placeholder, label: placeholder,
     groups: groups.map(([g, ids]) => [g, ids.map(id => ({ id, text: label(id), hint: hint(id) || (label(id) === id ? '' : id) }))]),
   });
+  add.exclude = present;                                    // what the unit already has isn't offered
   add.addEventListener('pick', e => {
     const id = e.detail.id;
     note.textContent = '';
-    if (present().has(id)) { note.textContent = `${label(id)} is already there`; return; }
     if (max != null && present().size >= max) { note.textContent = `limit of ${max} reached`; return; }
+    // Picking one that is marked for removal keeps it instead.
+    const removed = [...list.querySelectorAll('.chip.remove')].find(c => c.dataset.id === id);
+    if (removed) { removed.querySelector('.chip-x').click(); return; }
     list.append(chip(id, 'add'));
     onChange();
   });

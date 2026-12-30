@@ -193,6 +193,23 @@ for (const f of files) {
   for (const l of verify.lines) if (!l.ok) console.log(`    verify: ${l.msg}`);
   for (const c of drift) console.log(`    drift: ${c.name} changed without being edited`);
 
+  // Professions taken away: the current one kept as a remembered level, or
+  // removed altogether along with every other one.
+  {
+    const c = comps.find(x => x.job && PROFESSION_LIST.includes(x.job)), bad = [];
+    const others = c ? c.post.jobsLevel.map(j => j.job).filter(j => j !== c.job && PROFESSION_LIST.includes(j)) : [];
+    for (const more of c ? [{ job: null }, { job: null, professionRemove: [c.job, ...others] }, ...others.slice(0, 1).map(o => ({ job: o, professionRemove: [c.job] }))] : []) {
+      const e = { resources: {}, wanted: {}, paths: [], companions: [{ key: c.key, name: c.name, ...more }], inventory: [], inventoryAdd: [] };
+      const r = applyEdits(body, e, state.header), v = await packAndVerify(state, r.body, e, r.placements, r.header);
+      const then = partyUnits(buildModel(r.body)), me = then.find(x => x.uid === c.uid);
+      bad.push(...r.errors, ...v.lines.filter(l => !l.ok).map(l => l.msg));
+      if (!more.professionRemove && me.post.jobsLevel.find(j => j.job === c.job)?.level == null) bad.push(`${c.job} level forgotten`);
+      if (comps.some(x => x !== c && summarize(then.find(y => y.uid === x.uid)) !== summarize(x))) bad.push('another unit changed');
+    }
+    if (bad.length) failed++;
+    console.log(`  ${bad.length ? '✗' : c ? '✓' : '–'} profession removal${c ? '' : ' (nobody has one)'}${bad.length ? `: ${bad.slice(0, 5).join('; ')}` : ''}`);
+  }
+
   // Trait targets, one after the other on the same save: couples between units
   // stored early and late (either way round, so definitions move), a pet and
   // its owner, a change of partner, then every added trait removed again. No

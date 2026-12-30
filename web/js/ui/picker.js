@@ -2,7 +2,7 @@
 // filter box and a grouped, keyboard-navigable list.
 //
 //   picker({ groups: [[label, [{ id, text, hint?, cls?, detail? }]]], value?, placeholder,
-//            action?: true, data?, 'aria-label'? })
+//            action?: true, exclude?: () => Set of ids to leave out, data?, 'aria-label'? })
 //
 // In value mode the element has `.value` / `dataset.orig` like a form control
 // and fires `change`. In action mode (`action: true`) it resets after each
@@ -15,9 +15,10 @@ import { el } from '../dom.js';
 const MAX_SHOWN = 250;
 
 export class ItemPicker extends HTMLElement {
-  setup({ groups, value = '', placeholder = 'Choose…', action = false, label }) {
+  setup({ groups, value = '', placeholder = 'Choose…', action = false, exclude = null, label }) {
     this.groups = groups;
     this.action = action;
+    this.exclude = exclude;
     this.placeholder = placeholder;
     this.byId = new Map(groups.flatMap(([, items]) => items.map(i => [i.id, i])));
     this._value = value;
@@ -47,7 +48,7 @@ export class ItemPicker extends HTMLElement {
     this.button.replaceChildren(...[
       el('span', { class: `picker-text ${it?.cls || ''}`, text: it ? it.text : this._value || this.placeholder }),
       it?.hint ? el('span', { class: 'picker-hint', text: it.hint }) : null,
-      el('span', { class: 'picker-caret', text: '▾', 'aria-hidden': 'true' }),
+      el('span', { class: 'picker-caret', 'aria-hidden': 'true' }),
     ].filter(Boolean));
     this.button.classList.toggle('placeholder', !this._value || this.action);
     this.button.title = (!this.action && it?.detail?.()?.join('\n')) || '';
@@ -82,7 +83,9 @@ export class ItemPicker extends HTMLElement {
 
   renderList() {
     const terms = this.search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const out = this.exclude?.() || new Set();              // read on every open, so it's always current
     const match = it => {
+      if (out.has(it.id)) return false;
       const hay = `${it.text} ${it.id} ${it.hint || ''}`.toLowerCase();
       return terms.every(t => hay.includes(t));
     };
@@ -106,7 +109,7 @@ export class ItemPicker extends HTMLElement {
         shown++;
       }
     }
-    if (!total) this.list.append(el('div', { class: 'picker-empty', text: 'No matches' }));
+    if (!total) this.list.append(el('div', { class: 'picker-empty', text: terms.length ? 'No matches' : 'Nothing left to add' }));
     else if (total > shown) this.list.append(el('div', { class: 'picker-empty', text: `${total - shown} more — keep typing to narrow down` }));
     const cur = this.options.findIndex(o => o.dataset.id === this._value);
     this.highlight(cur >= 0 ? cur : 0);

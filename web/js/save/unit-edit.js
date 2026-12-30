@@ -546,10 +546,18 @@ export function setJobLevel(body, comp, job, level) {
   return setVarint(body, post.jl_lp1_off, np1, np1 === 0 ? 2 : np1 + 1);
 }
 
-// Point st.Unit.job at one of the unit's traits (by uid). The trait list
+// Forget the level of a profession.
+export function removeJobLevel(body, comp, job) {
+  const { jobsLevel, jl_lp1_off, jl_end_off } = comp.post, i = jobsLevel.findIndex(j => j.job === job);
+  if (i < 0) return body;
+  const endOf = k => (k + 1 < jobsLevel.length ? jobsLevel[k + 1].start_off : jl_end_off);
+  return setCount(spliceBytes(body, jobsLevel[i].start_off, endOf(i), new Uint8Array(0)), jl_lp1_off, -1);
+}
+
+// Point st.Unit.job at one of the unit's traits (by uid; 0 = no profession). The trait list
 // comes before job, so the trait is already defined and job holds its uid.
 export function setJobRef(body, comp, uid) {
-  if (!comp.post.traits.some(t => t.uid === uid)) throw new Error(`${comp.name}: trait #${uid} is not one of the unit's traits`);
+  if (uid && !comp.post.traits.some(t => t.uid === uid)) throw new Error(`${comp.name}: trait #${uid} is not one of the unit's traits`);
   return spliceBytes(body, comp.job_off, comp.job_end_off, encodeVarint(uid));
 }
 

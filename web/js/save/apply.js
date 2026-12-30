@@ -16,7 +16,7 @@
 //                  skillAdd?: [], skillRemove?: [], equipKinds?: {slot: kind},
 //                  equip?: [{slot, field, val}], professions?: {name: level},
 //                  unequip?: [slot], equipAdd?: {slot: {kind, level, quality}},
-//                  job?: profession id, flags?, personality?, title?, remove? }],
+//                  job?: profession id | null, professionRemove?: [name], flags?, personality?, title?, remove? }],
 //   inventory:    [{ inv, slot, name, qty?, level?, quality?, remove? }],   (slot = index in grid)
 //   inventoryAdd: [{ inv, kind, qty?, level?, quality? }],
 //   options:    { noScaling?: bool },          (game mode; mirrored in the save header)
@@ -31,7 +31,7 @@ import {
 } from './inventory.js';
 import { partyUnits, sumUpgrades } from './unit.js';
 import {
-  addTrait, baseClassOf, rewriteJobTrait, setJobLevel, setJobRef, clearCompanionEquipment, equipNewItem, patchCompanionInt, patchCompanionRank,
+  addTrait, baseClassOf, rewriteJobTrait, removeJobLevel, setJobLevel, setJobRef, clearCompanionEquipment, equipNewItem, patchCompanionInt, patchCompanionRank,
   patchEquipmentInt, patchProfession, removeTrait, removeUnit, resetCompanionBuild, rewriteClass,
   rewriteEquipmentKind, addStatus, removeStatus, setHorsemanClass, setHorsemanSkills, setMount, clearMounts, setTraitLevel, setTraitTarget, cancelHorsemanGoal, setPlaguedClass, PLAGUED_STATUS, setSkillLevel, setWerewolfClass, WEREWOLF_GENES, setLearntSkills, setUnitFlags, setUnitPersonality, setUnitTitle, setUpgradeTotal,
   unequipItem,
@@ -300,6 +300,17 @@ export function applyEdits(srcBody, edits, srcHeader = null) {
           `${P}.${cp.job}: level ${level}`);
       }
     }
+    // No profession: the job trait goes, its level stays remembered
+    // (st.Unit._removeTrait) unless the profession is removed altogether.
+    if (U().job && (cp.job === null || cp.professionRemove?.includes(U().job))) {
+      const { job: old, job_uid } = U(), level = U().post.traits.find(t => t.uid === job_uid)?.level;
+      if (level != null) step(() => setJobLevel(body, U(), old, level), `${P}: ${old} level ${level} remembered`);
+      if (step(() => setJobRef(body, U(), 0), `${P}: profession ${old} → none`)) step(() => removeTrait(body, U(), old), `${P}: ${old} trait removed`);
+    }
+    for (const name of cp.professionRemove || []) {
+      if (U().post.traits.some(t => t.trait_kind === name)) step(() => removeTrait(body, U(), name), `${P}: ${name} trait removed`);
+      step(() => removeJobLevel(body, U(), name), `${P}: profession ${name} removed`);
+    }
     for (const [name, lv] of Object.entries(cp.professions || {})) {
       // One the unit never had is added to its remembered levels.
       const u = U(), known = u.post.traits.some(t => t.trait_kind === name) || u.post.jobsLevel.some(j => j.job === name);
@@ -511,7 +522,8 @@ export async function packAndVerify(state, body, edits, placements = [], header 
     }
     const traits = new Map(rt.post.traits.filter(t => t.kind === 'new').map(t => [t.trait_kind, t]));
     const jobs = new Map(rt.post.jobsLevel.map(j => [j.job, j]));
-    if (cp.job) check(rt.job === cp.job, `${P}.profession: ${rt.job ?? 'none'}`, cp.job);
+    if (cp.job !== undefined) check((rt.job ?? null) === cp.job, `${P}.profession: ${rt.job ?? 'none'}`, cp.job ?? 'none');
+    for (const n of cp.professionRemove || []) check(!traits.has(n) && !jobs.has(n) && rt.job !== n, `${P}: profession ${n} gone`);
     for (const [name, lv] of Object.entries(cp.professions || {})) {
       const t = traits.get(name), j = jobs.get(name);
       check((!t || t.level === lv) && (!j || j.level === lv) && (t || j), `${P}.${name}: ${j?.level ?? t?.level ?? 'missing'}`, lv);

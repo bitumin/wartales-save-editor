@@ -141,9 +141,9 @@ function jobsLevelOf(m, off) {
   let [n, p] = readVarint(m.body, off);
   const out = [];
   for (let i = 0; i < n - 1; i++) {
-    const rs = tryReadString(m.body, p); const job = rs[0]; p = rs[1];
+    const start_off = p, rs = tryReadString(m.body, p); const job = rs[0]; p = rs[1];
     const level_off = p; let level; [level, p] = readVarint(m.body, p);
-    out.push({ job, level, level_off });
+    out.push({ job, level, level_off, start_off });
   }
   return out;
 }
