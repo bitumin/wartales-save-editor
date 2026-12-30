@@ -63,7 +63,8 @@ if [[ $run_tests -eq 1 ]]; then
     echo "==> Smoke test on saves in $SAVES"
     node tests/smoke.mjs "$SAVES"
   else
-    echo "==> No .dat saves in $SAVES; skipping the smoke test (set WARTALES_SAVES to run it)"
+    echo "==> No .dat saves in $SAVES: checking the game data only (set WARTALES_SAVES to test saves)"
+    node tests/smoke.mjs --data-only
   fi
 fi
 
@@ -95,8 +96,8 @@ if [[ $dry_run -eq 1 ]]; then
 fi
 "${deploy_cmd[@]}"
 
-# --- Record production deploys in git history ---
-if [[ "$environment" == "production" && "$dirty" == "false" ]]; then
+# --- Record production deploys in git history (GitHub Actions keeps its own) ---
+if [[ -z "${GITHUB_ACTIONS:-}" && "$environment" == "production" && "$dirty" == "false" ]]; then
   tag="deploy/$(date -u +%Y-%m-%d-%H%M)"
   git tag -a "$tag" -m "Deployed to Cloudflare Pages ($PROJECT)" "$commit"
   echo "==> Tagged $tag"

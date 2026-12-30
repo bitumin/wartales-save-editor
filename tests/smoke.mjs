@@ -21,9 +21,11 @@ import { slotBlocked, traitRemovalBlocker } from '../web/js/save/unit-edit.js';
 import { findGameOptions, findProgress, findWanted } from '../web/js/save/world.js';
 import { applyEdits, packAndVerify } from '../web/js/save/apply.js';
 
+// --data-only: just the game data checks, which need no saves.
+const dataOnly = process.argv[2] === '--data-only';
 const dir = process.argv[2] || path.resolve(import.meta.dirname, '..');
-const files = fs.readdirSync(dir).filter(f => f.endsWith('.dat') && f !== 'hlboot.dat').sort();
-if (!files.length) { console.error(`no .dat saves in ${dir}`); process.exit(2); }
+const files = dataOnly ? [] : fs.readdirSync(dir).filter(f => f.endsWith('.dat') && f !== 'hlboot.dat').sort();
+if (!files.length && !dataOnly) { console.error(`no .dat saves in ${dir}`); process.exit(2); }
 
 const nudge = (v, lo = 0, hi = 100) => {
   for (const c of [v + 1, v - 1]) if (c >= lo && c <= hi) return c;
@@ -304,5 +306,6 @@ for (const f of files) {
     console.log(`  ${bad ? '✗' : '✓'} mounts: ${scenarios.length} scenarios (${scenarios.map(([n]) => n).join(', ')}), ${checks} checks`);
   }
 }
-console.log(failed ? `\n${failed} of ${files.length} saves failed` : `\nall ${files.length} saves passed`);
+if (dataOnly) console.log(failed ? '\ngame data checks failed' : '\ngame data checks passed (no saves tested)');
+else console.log(failed ? `\n${failed} of ${files.length} saves failed` : `\nall ${files.length} saves passed`);
 process.exit(failed ? 1 : 0);

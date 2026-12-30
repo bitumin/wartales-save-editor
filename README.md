@@ -70,6 +70,10 @@ node tests/smoke.mjs <folder with .dat saves>
 
 ## Deploy
 
+Every push to `master` is deployed by GitHub Actions ([deploy.yml](.github/workflows/deploy.yml)). It needs the repository secrets `CLOUDFLARE_API_TOKEN` (permission: Cloudflare Pages, Edit) and `CLOUDFLARE_ACCOUNT_ID`. Saves aren't in the repo, so it only checks imports and game data: run `node tests/smoke.mjs <save folder>` before pushing changes to the save code.
+
+To deploy by hand:
+
 ```bash
 ./deploy.sh              # smoke test + deploy (production from master/main)
 ./deploy.sh --dry-run    # stage dist/ and print the wrangler command
