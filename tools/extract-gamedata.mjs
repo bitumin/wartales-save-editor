@@ -213,6 +213,8 @@ const switchedSkills = id => {
 // skill id → [[name, what it does, passive], …]
 const gearSkillInfo = Object.fromEntries([...gearSkills].sort().map(id =>
   [id, switchedSkills(id).map(s => [plainText(skillNames[s] || '', s), skillText(s), PASSIVE_MODES.has(skillLines.get(s)?.mode) ? 1 : 0])]));
+const itemSkillLevel = constValue('ItemSkillRequireLevel');
+if (typeof itemSkillLevel !== 'number') throw new Error('constant ItemSkillRequireLevel not found');
 const bonusProps = new Map(sheet('bonus').map(l => [l.id, l.props]));
 // Effects written on the item itself (item.props.bonuses): item id → [text, …].
 const itemEffects = Object.fromEntries(gearItems.filter(l => l.props?.bonuses?.length).map(l => [l.id, l.props.bonuses.map(b => {
@@ -335,7 +337,7 @@ export const ATTRIBUTE_INFO = ${JSON.stringify(attributeInfo)};
 export const GEAR_SKILLS = ${JSON.stringify(gearSkillInfo)};
 // Gear whose skill only unlocks from an item level (st.Item.isSkillUnlocked).
 export const LOCKED_SKILL_GEAR = ${JSON.stringify(gearItems.filter(l => l.props?.skillRequireLevel && (l.props.skill || l.props.passiveSkill)).map(l => l.id))};
-export const ITEM_SKILL_LEVEL = ${constValue('ItemSkillRequireLevel')};
+export const ITEM_SKILL_LEVEL = ${JSON.stringify(itemSkillLevel)};
 // Other effects of gear: item id → [text, …].
 export const ITEM_EFFECTS = ${JSON.stringify(itemEffects)};
 // Rarity / quality multipliers and the item level cap used for required levels.
