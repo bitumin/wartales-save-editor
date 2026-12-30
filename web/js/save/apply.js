@@ -23,7 +23,7 @@
 // }
 
 import { pack, setVarint, unpack } from '../codec.js';
-import { RESOURCE_LABEL, TRAIT_COUNTERPART, UNIT_RANK_NAMES, WEREWOLF_INJECTIONS, isAnimalClass, isMountClass, itemSubclassFor, traitLevelLabel } from '../catalog.js';
+import { PROFESSION_TRAITS, RESOURCE_LABEL, TRAIT_COUNTERPART, UNIT_RANK_NAMES, WEREWOLF_INJECTIONS, isAnimalClass, isMountClass, itemSubclassFor, traitLevelLabel } from '../catalog.js';
 import { buildModel } from './model.js';
 import { PLAGUED_CLASS, WEREWOLF_CLASS, registerClass, registerPlaguedClass } from './hxbit.js';
 import {
@@ -301,7 +301,10 @@ export function applyEdits(srcBody, edits, srcHeader = null) {
       }
     }
     for (const [name, lv] of Object.entries(cp.professions || {})) {
-      step(() => patchProfession(body, U(), name, lv), r => `${P}.${name}: ${r.old} → ${lv}`);
+      // One the unit never had is added to its remembered levels.
+      const u = U(), known = u.post.traits.some(t => t.trait_kind === name) || u.post.jobsLevel.some(j => j.job === name);
+      if (!known && PROFESSION_TRAITS.has(name)) step(() => setJobLevel(body, U(), name, lv), `${P}: profession ${name} added (level ${lv})`);
+      else step(() => patchProfession(body, U(), name, lv), r => `${P}.${name}: ${r.old} → ${lv}`);
     }
     for (const slot of cp.unequip || []) {
       // A reset with a new class has already emptied every slot it could.

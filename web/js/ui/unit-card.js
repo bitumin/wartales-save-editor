@@ -470,7 +470,7 @@ export class UnitCard extends HTMLElement {
     if (!post) return null;
     const traits = new Map(post.traits.filter(t => t.kind === 'new').map(t => [t.trait_kind, t]));
     const jobs = new Map(post.jobsLevel.map(j => [j.job, j]));
-    const names = new Set([...jobs.keys(), ...[...traits].filter(([, t]) => t.level > 0 || t.xp > 0).map(([n]) => n)]);
+    const names = new Set([...jobs.keys(), ...[...traits].filter(([n, t]) => (t.level > 0 || t.xp > 0) && traitLevels(n) <= 1).map(([n]) => n)]);
     // Current profession (st.Unit.job). Changing it keeps the old one's level
     // and brings back the level remembered for the new one (1 if new).
     const c = this.comp;
@@ -484,17 +484,36 @@ export class UnitCard extends HTMLElement {
     job.addEventListener('change', () => {
       const lv = jobs.get(job.value)?.level;
       note.hidden = !job.value || job.value === job.dataset.orig;
-      note.textContent = `${traitName(job.value)} at level ${lv ?? 1}${lv == null ? ' (new)' : ' (remembered)'}`
+      note.textContent = (lv == null ? `${traitName(job.value)} is new: set its level below` : `${traitName(job.value)} at level ${lv} (remembered)`)
         + (c.job ? `; ${traitName(c.job)} keeps level ${traits.get(c.job)?.level ?? jobs.get(c.job)?.level ?? 0}.` : '.');
+      // A profession the unit never had gets a row, so its level can be set.
+      added.querySelector('[data-auto]')?._undo();
+      if (job.value && !names.has(job.value)) addRow(job.value, true);
     });
-    return this.section('Professions', el('div', { class: 'grid g3' }, field('Profession', job)), note,
+    // Professions added next to the current one: levels the unit remembers
+    // (jobsLevel) and gets back when it takes the profession up.
+    const added = el('div', { class: 'grid g3' });
+    const addRow = (id, auto = false) => {
+      if (names.has(id) || added.querySelector(`[data-name="${id}"]`)) return;
+      const row = el('div', { class: 'prof-new', data: { pending: '1' } },
+        field(`${traitName(id)} (new)`, intInput(1, anyWidthRange([1, GAME.jobLevel[1]]), { data: { role: 'prof-new', name: id }, title: `${id}: level 1–5` })),
+        auto ? null : el('button', { type: 'button', class: 'chip-x', text: '×', title: 'Cancel adding', 'aria-label': `Cancel adding: ${traitName(id)}`, onclick: () => { row._undo(); this.changed(); } }));
+      if (auto) row.dataset.auto = '1';
+      row._undo = () => row.remove();
+      added.append(row);
+      this.changed();
+    };
+    const adder = isAnimalClass(c.kind) ? null : picker({ action: true, placeholder: 'Add a profession…', label: 'Add a profession',
+      groups: [['Professions', PROFESSION_LIST.filter(id => !names.has(id)).map(id => ({ id, text: traitName(id), hint: traitName(id) === id ? '' : id }))]] });
+    adder?.addEventListener('pick', e => addRow(e.detail.id));
+    return this.section(['Professions', 'A unit practises one profession at a time and remembers its level in the others. Add a profession to give the unit a level in it; pick it under Profession to make it the current one.'], el('div', { class: 'grid g3' }, field('Profession', job)), note,
       names.size ? el('div', { class: 'grid g3' }, [...names].sort().map(n => {
       const t = traits.get(n), j = jobs.get(n);
       const cur = j?.level ?? t.level;
       const mixed = t && j && varintWidth(t.level) !== varintWidth(j.level);
       return field(traitName(n), intInput(cur, anyWidthRange(capped(cur, GAME.jobLevel, LIMITS.jobLevel)),
         { data: { role: 'prof', name: n }, disabled: mixed, title: `${n}: level 0–5` }));
-    })) : null);
+    })) : null, added, adder ? el('div', { class: 'chip-add' }, adder) : null);
   }
 
   // Horses see their own traits first; other units see them last.
@@ -603,7 +622,9 @@ export class UnitCard extends HTMLElement {
     const skip = new Set(unequip);
     const ints = gather('int', i => i.dataset.field); if (ints) set('ints', ints);
     const stats = gather('stat', i => i.dataset.attr); if (stats) set('stats', stats);
-    const profs = gather('prof', i => i.dataset.name); if (profs) set('professions', profs);
+    const profs = gather('prof', i => i.dataset.name) || {};
+    for (const i of q('prof-new')) profs[i.dataset.name] = Number(i.value) || 1;
+    if (Object.keys(profs).length) set('professions', profs);
     const kinds = gather('equip-kind', i => i.dataset.slot);
     if (kinds) { for (const s of skip) delete kinds[s]; if (Object.keys(kinds).length) set('equipKinds', kinds); }
     const equip = q('equip').filter(i => !skip.has(i.dataset.slot))

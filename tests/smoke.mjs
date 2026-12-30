@@ -166,7 +166,10 @@ for (const f of files) {
     if (!c) continue;
     const have = new Set(c.post.traits.map(t => t.trait_kind));
     const job = PROFESSION_LIST.find(j => !have.has(j));
-    edits.companions.push({ key: c.key, name: c.name, label: c.name, job });
+    // the new one at level 4, plus two the unit never had, only remembered
+    const had = new Set([...have, ...c.post.jobsLevel.map(j => j.job), job]);
+    const extra = PROFESSION_LIST.filter(j => !had.has(j)).slice(0, 2);
+    edits.companions.push({ key: c.key, name: c.name, label: c.name, job, professions: { [job]: 4, ...Object.fromEntries(extra.map((j, i) => [j, 5 - i])) } });
     edited.add(c.key);
   }
   const removable = comps.find(c => !edited.has(c.key) && !rosterRemovalBlocker(c));
