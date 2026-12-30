@@ -8,10 +8,10 @@ import {
 } from '../codec.js';
 import { BASE_CLASS, LEGACY_RANK_COUNT, PERSONALITY_VALUES, UNIT_RANK_NAMES, itemSubclassFor, leftTypesFor } from '../catalog.js';
 import { encodeNewItem, nextUid } from './inventory.js';
-import { LIMITS } from '../limits.js';
+import { ITEM_QUALITIES, LIMITS } from '../limits.js';
 import { PLAGUED_CLASS, clidOf } from './hxbit.js';
-import { buildModel, fieldEnd, fieldOff, int, locate, objectsIn, refArray, refAt, removalBlocker } from './model.js';
-import { UNIT_TRAIT_CLID, looksLikeSkill, rosterRemovalBlocker } from './unit.js';
+import { buildModel, fieldEnd, fieldOff, fieldType, int, locate, objectsIn, refArray, refAt, removalBlocker } from './model.js';
+import { UNIT_TRAIT_CLID, looksLikeSkill, partyUnits, rosterRemovalBlocker } from './unit.js';
 
 const inRange = (v, [lo, hi]) => Number.isInteger(v) && v >= lo && v <= hi;
 
@@ -156,8 +156,7 @@ export function clearCompanionEquipment(body, comp) {
 export function patchEquipmentInt(body, slot, field, newVal) {
   const off = slot[`${field}_off`];
   if (off == null) return { ok: false, reason: `${slot.slot}.${field}: not available for ${slot.subclass}` };
-  const range = field === 'quality' ? LIMITS.itemQuality : LIMITS.itemLevel;
-  if (!inRange(newVal, range)) return { ok: false, reason: `${slot.slot}.${field}: ${newVal} out of range` };
+  if (field === 'quality' ? !ITEM_QUALITIES.includes(newVal) : !inRange(newVal, LIMITS.itemLevel)) return { ok: false, reason: `${slot.slot}.${field}: ${newVal} out of range` };
   return { ok: true, body: setVarint(body, off, slot[field], newVal) };
 }
 
@@ -174,11 +173,22 @@ function setCount(body, off, delta) {
   return setVarint(body, off, np1, np1 + delta);
 }
 
+// Whether the only thing keeping a trait from being removed is what its target
+// brings along: the target unit happens to be stored in the trait, but the rest
+// of the save still reaches it, so it can be moved out first. Found by trying.
+function targetInTheWay(comp, t) {
+  if (!t.target_def || removalBlocker(comp.model, t.start_off, t.target_off)) return false;
+  if (t.movable === undefined) {
+    try { writeRef(comp.model.body, t.uid, 'target', 0); t.movable = true; } catch { t.movable = false; }
+  }
+  return t.movable;
+}
+
 // Why a trait entry can't be removed from this unit, or null.
 export function traitRemovalBlocker(comp, t) {
   if (t.isRef) return null;                                   // a bare reference: the trait lives elsewhere
   const b = removalBlocker(comp.model, t.start_off, t.next_off);
-  if (!b) return null;
+  if (!b || targetInTheWay(comp, t)) return null;
   return b.obj.cls === 'st.Unit' ? 'it holds another unit that is referenced elsewhere'
     : 'the trait is referenced elsewhere in the save';
 }
@@ -189,6 +199,11 @@ export function removeTrait(body, comp, traitKind) {
   if (!t) throw new Error(`${comp.name}: trait '${traitKind}' not present`);
   const why = traitRemovalBlocker(comp, t);
   if (why) throw new Error(`${comp.name}: can't remove '${traitKind}' — ${why}`);
+  if (t.target_def && removalBlocker(comp.model, t.start_off, t.next_off)) {
+    body = writeRef(body, t.uid, 'target', 0);
+    comp = partyUnits(buildModel(body)).find(c => c.uid === comp.uid);
+    return removeTrait(body, comp, traitKind);
+  }
   body = spliceBytes(body, t.start_off, t.next_off, new Uint8Array(0));
   return setCount(body, post.traits_lp1_off, -1);
 }
@@ -254,37 +269,68 @@ export function subclassRemovalBlocker(comp, name) {
 
 // Point the reference field `fieldName` of object #objUid at #newUid (0 =
 // null). hxbit writes an object in full where it first occurs and as a bare
-// uid afterwards, so this may have to move a definition: out of the field
-// (to the object's next occurrence) when the field held it, or into the
-// field when the new target is first written further on.
-function writeRef(body, objUid, fieldName, newUid) {
+// uid afterwards, so changing one reference can move definitions around. The
+// object graph is therefore written out again in the same order, putting each
+// definition at what is now the object's first occurrence; everything else is
+// copied byte for byte.
+export function writeRef(body, objUid, fieldName, newUid) {
   const m = buildModel(body);
   const o = m.defs.get(objUid);
   const off = o && fieldOff(o, fieldName);
   if (off == null) throw new Error(`#${objUid} has no ${fieldName}`);
   const r = refAt(m, off);
   if (r.uid === newUid) return body;
-  const inside = (x, d) => x >= d.start && x < d.end;
-  if (r.def) {
-    const d = r.def;
-    const next = (m.refs.get(d.uid) || []).filter(([a]) => a >= d.end).sort((x, y) => x[0] - y[0])[0];
-    if (!next) throw new Error(`#${d.uid} is stored nowhere else in the save`);
-    for (const n of objectsIn(m, d.start, d.end))
-      if (n !== d && (m.refs.get(n.uid) || []).some(([a]) => a >= d.end && a < next[0]))
-        throw new Error(`#${d.uid} can't be moved: part of it is used before its next occurrence`);
-    const moved = concatBytes([body.slice(0, off), new Uint8Array([0x00]), body.slice(d.end, next[0]), body.slice(d.start, d.end), body.slice(next[1])]);
-    return writeRef(moved, objUid, fieldName, newUid);
+  if (newUid && !m.defs.has(newUid)) throw new Error(`#${newUid} is not in the save`);
+  if (!r.def && (!newUid || m.defs.get(newUid).start < off))  // no definition moves
+    return spliceBytes(body, off, r.end, encodeVarint(newUid));
+
+  const { sites, header } = m;
+  // How a definition's class id is written depends on the referring field: not
+  // at all (final class), the class-name hash, or the class table's index.
+  const idKind = s => (s.anyRef ? 'index' : header.schemas.get(s.declared)?.isFinal ? 'none' : 'hash');
+  const firstSite = new Map();
+  for (const s of sites) if (!firstSite.has(s.uid)) firstSite.set(s.uid, s);
+  const classId = (d, site) => {
+    const kind = idKind(site);
+    if (kind === 'none') return new Uint8Array(0);
+    if (kind === idKind(firstSite.get(d.uid))) return body.slice(d.clidOff, d.clidOff + 2);
+    const id = kind === 'hash' ? clidOf(d.cls) : header.table.find(e => e.name === d.cls)?.id;
+    if (!id) throw new Error(`${d.cls} can't be stored in ${fieldName}`);
+    return new Uint8Array([id >> 8, id & 0xFF]);
+  };
+  // The edited field as a site: its own when it held a reference, one made
+  // from the field's type when it was null.
+  const siteAt = pos => { let lo = 0, hi = sites.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (sites[mid].start < pos) lo = mid + 1; else hi = mid; } return lo; };
+  const at = siteAt(off);
+  if (sites[at]?.start !== off) {
+    const t = fieldType(m, o, fieldName);
+    if (t?.t !== 'PSerializable' && t?.t !== 'PSerInterface') throw new Error(`${fieldName} is not a reference`);
+    sites.splice(at, 0, { start: off, end: r.end, uid: 0, declared: t.name, anyRef: t.t === 'PSerInterface' });
   }
-  if (!newUid) return spliceBytes(body, off, r.end, new Uint8Array([0x00]));
-  const t = m.defs.get(newUid);
-  if (!t) throw new Error(`#${newUid} is not in the save`);
-  if (t.start < off) return spliceBytes(body, off, r.end, encodeVarint(newUid));
-  for (const [uid, ranges] of m.refs) {
-    const d = m.defs.get(uid);
-    if (d && d.start >= off && !inside(d.start, t) && ranges.some(([a]) => inside(a, t)))
-      throw new Error(`#${newUid} can't be moved: it uses #${uid}, which is stored between the two places`);
-  }
-  return concatBytes([body.slice(0, off), body.slice(t.start, t.end), body.slice(r.end, t.start), encodeVarint(newUid), body.slice(t.end)]);
+
+  const out = [], written = new Set();
+  const copy = (start, end) => {
+    let p = start;
+    for (let i = siteAt(start); i < sites.length && sites[i].start < end;) {
+      const s = sites[i];
+      out.push(body.subarray(p, s.start));
+      const old = m.defs.get(s.uid);
+      p = old?.start === s.start ? old.end : s.end;
+      const uid = s.start === off ? newUid : s.uid;
+      out.push(encodeVarint(uid));
+      if (uid && !written.has(uid)) {
+        written.add(uid);
+        const d = m.defs.get(uid);
+        out.push(classId(d, s));
+        copy(d.dataStart, d.end);
+      }
+      i = p === s.end ? i + 1 : siteAt(p);
+    }
+    out.push(body.subarray(p, end));
+  };
+  copy(0, body.length);
+  if (written.size !== m.defs.size) throw new Error(`#${r.uid} is stored nowhere else in the save`);
+  return concatBytes(out);
 }
 
 // Put the horseman on a horse (a party unit's uid) or on foot (null), as
@@ -313,6 +359,15 @@ export function setTraitLevel(body, comp, traitKind, level) {
   const t = comp.post.traits.find(x => x.kind === 'new' && x.trait_kind === traitKind);
   if (!t) throw new Error(`${comp.name}: no trait '${traitKind}'`);
   return spliceBytes(body, t.level_off, t.xp_off, encodeVarint(level));
+}
+
+// Set the unit a trait is about (0 = nobody).
+export function setTraitTarget(body, comp, traitKind, targetUid) {
+  const t = comp.post.traits.find(x => x.kind === 'new' && x.trait_kind === traitKind);
+  if (!t) throw new Error(`${comp.name}: no trait '${traitKind}'`);
+  if (targetUid === comp.uid) throw new Error(`${comp.name}: '${traitKind}' can't be about the unit itself`);
+  if (targetUid && comp.model.defs.get(targetUid)?.cls !== 'st.Unit') throw new Error(`${comp.name}: #${targetUid} is not a unit`);
+  return writeRef(body, t.uid, 'target', targetUid);
 }
 
 function clearSubclass(body, comp, name) {

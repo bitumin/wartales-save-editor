@@ -17,7 +17,7 @@ import './unit-card.js';
 import './inventory-view.js';
 
 const BUILD = document.querySelector('meta[name="build"]')?.content || 'dev';
-const PENDING = '[data-pending], .chip[data-mode="add"], .chip[data-mode="remove"], .chip[data-star-dirty][data-mode="existing"], .chip[data-level-dirty][data-mode="existing"]';
+const PENDING = '[data-pending], .chip[data-mode="add"], .chip[data-mode="remove"], .chip[data-star-dirty][data-mode="existing"], .chip[data-level-dirty][data-mode="existing"], .chip[data-target-dirty][data-mode="existing"]';
 
 class WartalesEditor extends HTMLElement {
   connectedCallback() {

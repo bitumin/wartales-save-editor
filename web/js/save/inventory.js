@@ -14,7 +14,7 @@ import {
   clidBytes, concatBytes, encodeResource, encodeString, encodeVarint, readVarint, setVarint,
   spliceBytes,
 } from '../codec.js';
-import { LIMITS } from '../limits.js';
+import { ITEM_QUALITIES, LIMITS } from '../limits.js';
 import { fieldEnd, fieldOff, refAt, removalBlocker, str } from './model.js';
 import { ITEM_CLIDS } from './unit.js';
 
@@ -114,6 +114,7 @@ const ITEM_CLASS = { Item: 'st.Item', Weapon: 'st.item.Weapon', Armor: 'st.item.
 export function encodeNewItem(m, uid, kind, subclass, { level = 1, quality = 0 } = {}) {
   const schema = m.header.schemas.get(ITEM_CLASS[subclass]);
   if (!schema) throw new Error(`can't create a ${subclass} item in this save`);
+  if (!ITEM_QUALITIES.includes(quality)) throw new Error(`the game has no item quality ${quality}`);
   const defaults = {
     persist: new Uint8Array([0x01]), kind: encodeString(kind), flags: encodeVarint(0),
     quality: encodeVarint(quality), level: encodeVarint(level),

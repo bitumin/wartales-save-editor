@@ -13,10 +13,11 @@ import {
   ALL_TREE_SKILLS, BASE_STATS, EQUIPMENT_SLOT_NAMES, PROFESSION_LIST, TALENT_GROUPS, classBaseStat, itemStats, FACTION_PASSIVE_GROUPS, PERSONALITY_VALUES, TRAIT_OPTIONS, UNIT_FLAG_BITS, isAnimalClass, isMountClass, traitLevels, addableItems, itemOptionsFor, itemsForSlot,
 } from '../web/js/catalog.js';
 import { CLASS_STATS, ITEM_GEAR, UP_VALUE_LEVEL_REF } from '../web/js/gamedata.js';
+import { ITEM_QUALITIES, RED_QUALITY } from '../web/js/limits.js';
 import { buildModel } from '../web/js/save/model.js';
 import { findInventories, findResources, slotRemovalBlocker } from '../web/js/save/inventory.js';
 import { partyUnits, rosterRemovalBlocker, sumUpgrades } from '../web/js/save/unit.js';
-import { slotBlocked } from '../web/js/save/unit-edit.js';
+import { slotBlocked, traitRemovalBlocker } from '../web/js/save/unit-edit.js';
 import { findGameOptions, findProgress, findWanted } from '../web/js/save/world.js';
 import { applyEdits, packAndVerify } from '../web/js/save/apply.js';
 
@@ -54,7 +55,7 @@ let failed = 0;
 // level within the game's range.
 {
   const bad = [];
-  for (const kind of Object.keys(ITEM_GEAR)) for (const q of [0, 1, 2, 3]) {
+  for (const kind of Object.keys(ITEM_GEAR)) for (const q of ITEM_QUALITIES) {
     let prev = null;
     for (let lvl = 1; lvl <= UP_VALUE_LEVEL_REF; lvl++) {
       const st = itemStats(kind, lvl, q);
@@ -108,7 +109,7 @@ for (const f of files) {
   const [si, stack] = pickSlot(sl => sl.item.subclass === 'Item');
   if (stack) edits.inventory.push({ inv: si.id, slot: stack.index, name: stack.item.item_kind, qty: cross(stack.qty) });
   const [gi, gear] = pickSlot(sl => sl.item.level_off != null);
-  if (gear) edits.inventory.push({ inv: gi.id, slot: gear.index, name: gear.item.item_kind, level: nudge(gear.item.level, 1, 15) });
+  if (gear) edits.inventory.push({ inv: gi.id, slot: gear.index, name: gear.item.item_kind, level: nudge(gear.item.level, 1, 15), quality: gear.item.quality === RED_QUALITY ? 3 : RED_QUALITY });
   const [ri, rm] = pickSlot(sl => !slotRemovalBlocker(m, sl));
   if (rm) edits.inventory.push({ inv: ri.id, slot: rm.index, name: rm.item.item_kind, remove: true });
   const carried = invs.find(i => i.id === 'carried');
@@ -188,6 +189,45 @@ for (const f of files) {
   for (const e of errors) console.log(`    apply: ${e}`);
   for (const l of verify.lines) if (!l.ok) console.log(`    verify: ${l.msg}`);
   for (const c of drift) console.log(`    drift: ${c.name} changed without being edited`);
+
+  // Trait targets, one after the other on the same save: couples between units
+  // stored early and late (either way round, so definitions move), a pet and
+  // its owner, a change of partner, then every added trait removed again. No
+  // object may be lost, and at the end all units are as they were.
+  {
+    const people = comps.filter(c => !isAnimalClass(c.kind)), animals = comps.filter(c => isAnimalClass(c.kind));
+    const a = people[0], z = people.at(-1), mid = people[Math.floor(people.length / 2)];
+    const free = (c, t) => !c.post.traits.some(x => x.trait_kind === t);
+    const steps = [];
+    const add = (c, t, to) => steps.push([`${t} of ${to.name}`, { key: c.key, name: c.name, ...(free(c, t) && !steps.some(([, s]) => s.key === c.key && s.traitAdd?.includes(t)) ? { traitAdd: [t] } : {}), traitTargets: { [t]: to.uid } }]);
+    if (people.length > 2 && [a, z, mid].every(c => ['Relationship', 'Admirer'].every(t => free(c, t)))) {
+      add(a, 'Relationship', z); add(z, 'Admirer', a); add(a, 'Admirer', mid); add(mid, 'Admirer', z); add(a, 'Relationship', mid);
+    }
+    const pet = animals.at(-1);
+    if (pet && free(pet, 'Pet') && free(a, 'AnimalOwner')) add(a, 'AnimalOwner', pet);
+    let b = body, bad = [];
+    const run = async (name, cp) => {
+      const e = { resources: {}, wanted: {}, paths: [], companions: [cp], inventory: [], inventoryAdd: [] };
+      const r = applyEdits(b, e, state.header), v = await packAndVerify(state, r.body, e, r.placements, r.header);
+      bad.push(...r.errors.map(x => `${name}: ${x}`), ...v.lines.filter(l => !l.ok).map(l => `${name}: ${l.msg}`));
+      b = r.body;
+    };
+    for (const [name, cp] of steps) await run(name, cp);
+    const now = () => partyUnits(buildModel(b));
+    const target = (c, t) => now().find(x => x.uid === c.uid).post.traits.find(x => x.trait_kind === t)?.target_uid;
+    if (steps.length >= 5 && (target(mid, 'Relationship') !== a.uid || target(z, 'Relationship') !== a.uid)) bad.push('couple not mirrored');
+    if (pet && steps.some(([n]) => n.startsWith('AnimalOwner')) && target(pet, 'Pet') !== a.uid) bad.push('pet has no owner');
+    for (const c of now()) {
+      const extra = c.post.traits.filter(t => !comps.find(x => x.uid === c.uid).post.traits.some(o => o.uid === t.uid));
+      for (const t of extra) if (traitRemovalBlocker(c, t)) bad.push(`${c.name}: ${t.trait_kind} can't be removed`);
+      if (extra.length) await run('removal', { key: c.key, name: c.name, traitRemove: extra.map(t => t.trait_kind) });
+    }
+    const m2 = buildModel(b);
+    if (m2.objects.length !== m.objects.length) bad.push(`${m.objects.length} objects became ${m2.objects.length}`);
+    if (comps.some(c => summarize(now().find(x => x.uid === c.uid)) !== summarize(c))) bad.push('a unit changed');
+    if (bad.length) failed++;
+    console.log(`  ${bad.length ? '✗' : '✓'} trait targets: ${steps.length} steps${b.length === body.length ? '' : ` (${b.length - body.length} bytes)`}${bad.length ? `\n    ${bad.slice(0, 6).join('\n    ')}` : ''}`);
+  }
 
   // Mounts (1.0.49836+), each scenario from the untouched save: every rider
   // dismounts; an unmounted horseman takes each horse in turn (its rider, if

@@ -15,7 +15,7 @@ export function buildModel(body) {
     if (!byClass.has(o.cls)) byClass.set(o.cls, []);
     byClass.get(o.cls).push(o);
   }
-  const m = { body, header: w.header, objects: w.objects, defs, refs: w.refs, byClass };
+  const m = { body, header: w.header, objects: w.objects, defs, refs: w.refs, sites: w.sites, byClass };
   m.root = w.objects[0];
   m.player = refAt(m, fieldOff(m.root, 'player')).obj;
   return m;

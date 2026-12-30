@@ -254,7 +254,9 @@ unit-card.resetting .unit-sec:has(.grid.g6)::after {
 table.equip { table-layout: fixed; }
 table.equip th:nth-child(1) { width: 96px; }
 table.equip th:nth-child(3), table.equip th:nth-child(4) { width: 56px; }
+table.equip th:nth-child(4) { width: 66px; }
 table.equip th:nth-child(5) { width: 26px; }
+select.quality, table.equip tfoot select { width: 100%; padding-left: 3px; padding-right: 0; font-size: 12px; letter-spacing: -1px; }
 table.equip td:nth-child(5) { text-align: center; }
 table.equip tbody th { overflow: hidden; text-overflow: ellipsis; }
 table.equip tr.empty th { color: var(--text-faint); }
@@ -338,7 +340,7 @@ table.inv tbody tr:hover { background: rgba(201,165,92,.04); }
   .picker-panel { position: fixed; left: 8px; right: 8px; top: 15vh !important; bottom: auto !important; width: auto; }
   table.equip, table.equip tbody, table.equip tfoot { display: block; }
   table.equip thead { display: none; }
-  table.equip tr { display: grid; grid-template-columns: minmax(0, 1fr) 54px 54px 24px; gap: 4px; padding: 5px 0; align-items: center; }
+  table.equip tr { display: grid; grid-template-columns: minmax(0, 1fr) 54px 66px 24px; gap: 4px; padding: 5px 0; align-items: center; }
   table.equip tr > th { grid-column: 1 / -1; padding: 0; width: auto !important; }
   table.equip td { padding: 0; }
   table.equip td[colspan] { grid-column: 1 / -1; }
@@ -355,6 +357,8 @@ table.inv tbody tr:hover { background: rgba(201,165,92,.04); }
 .chip-level { background: none; border: none; padding: 0 0 0 6px; color: var(--warn); font-size: 12px; line-height: 1; height: auto; font-variant-numeric: tabular-nums; }
 .chip-level:hover:not(:disabled) { background: none; color: var(--text); }
 .chip[data-level-dirty] .chip-level { text-decoration: underline; }
+.chip-target { width: auto; max-width: 150px; height: 20px; margin-left: 6px; padding: 0 2px; font-size: 12px; }
+.chip[data-target-dirty] .chip-target { border-color: var(--warn); }
 .chip-star[aria-pressed="true"] { color: var(--warn); opacity: 1; }
 .chip.goal { border-style: dashed; }
 .subclasses { align-items: start; }

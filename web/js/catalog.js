@@ -4,9 +4,10 @@
 
 import {
   ALL_CLASSES, ALL_TRAITS, ANIMAL_CLASSES, ANIMAL_ARMOR_KIND, HORSE_TRAITS, MOUNT_CLASSES, ATTRIBUTE_DEFAULTS, CLASS_NAMES, CLASS_STATS, CLASS_WEAPONS, CLASS_TREES, ITEM_NAMES, ITEM_RARITY, ITEM_TYPES, ITEM_TYPE_PARENTS,
-  SKILLS, TRAIT_NAMES, UP_VALUE_LEVEL_REF, ITEM_GEAR, ITEM_BONUSES, TYPE_BASE_BONUS, TWO_HANDED_TYPES, ATTRIBUTE_INFO,
+  SKILLS, TARGET_TRAITS, TRAIT_NAMES, UP_VALUE_LEVEL_REF, ITEM_GEAR, ITEM_BONUSES, TYPE_BASE_BONUS, TWO_HANDED_TYPES, ATTRIBUTE_INFO,
   GEAR_SKILL_NAMES, ITEM_CONSTS, TALENT_GROUPS, TALENT_REQUIRES, VALOUR,
 } from './gamedata.js';
+import { RED_QUALITY } from './limits.js';
 
 // [internal item kind, label]. ActionPoint is shown in-game as Valour. The
 // last group are DLC / late-game currencies, listed only when the save has them.
@@ -85,9 +86,8 @@ const byName = nameFn => (a, b) => nameFn(a).localeCompare(nameFn(b));
 
 // ---------------------------------------------------------------------------
 // Traits offered in the add-trait picker: every trait in the game except
-// those that need data a plain trait entry can't carry (relationship traits
-// point at another unit) and personalities (edited separately).
-const TRAIT_EXCLUDED = new Set(['Relationship', 'Cold']);
+// Cold (it freezes all of the unit's relationships) and personalities (edited separately).
+const TRAIT_EXCLUDED = new Set(['Cold']);
 const PROFESSIONS = ['Alchemist', 'Bard', 'Blacksmith', 'Brewer', 'Cook', 'Fisherman', 'Miner',
   'Scholar', 'Thief', 'Tinkerer', 'Trapper', 'Woodcutter'];
 const CREW_JOBS = ['CrewFisherman', 'Gunner', 'OarsmenChief', 'Pilot', 'Watchman'];
@@ -97,13 +97,27 @@ const STORY_TRAITS = ['ActivistSinger', 'AlazarLover', 'AnimalOwner', 'Apostat',
   'FreeFromGunbald', 'FreeFromHeleth', 'GosenbergLover', 'GunbaldEnemy', 'GunbaldSoulmate',
   'HaragLover', 'HelethEnemy', 'HelethSoulmate', 'Horsy', 'Infected', 'LuckyBandit', 'LycanHater',
   'LycanLiker', 'MasterExterminator', 'Orthodoxe', 'PeopleHero', 'PeopleProtector', 'Pet',
-  'PopularSinger', 'ReformedCharacter', 'RogueApothecary', 'SisbertBereaved', 'SkelmarHate',
+  'PopularSinger', 'ReformedCharacter', 'Relationship', 'RogueApothecary', 'SisbertBereaved', 'SkelmarHate',
   'SonOfTrader', 'Trustworthy', 'WarBard', 'Werewolf', 'WolfKiller'];
 const isTavernTrait = id => /^Tavern/.test(id) || id === 'Inkeeper';
 
 // Levelled traits (the horses'): number of levels, 1 for a plain trait.
 export const traitLevels = id => HORSE_TRAITS[id] || 1;
 export const isHorseTrait = id => id in HORSE_TRAITS;
+
+// Traits about another unit (couple, pet, owner, admirer…): the unit is the
+// trait's `target`.
+const TARGETED = new Set(TARGET_TRAITS);
+export const traitHasTarget = id => TARGETED.has(id);
+// The trait the target gets in return: the game always adds these in pairs.
+export const TRAIT_COUNTERPART = { Relationship: 'Relationship', AnimalOwner: 'Pet', Pet: 'AnimalOwner', Twin: 'Twin' };
+// Whether a unit of class `kind` makes sense as the target of a trait.
+export function traitTargetFits(id, kind) {
+  if (id === 'AnimalOwner') return isAnimalClass(kind);
+  if (id === 'Pet' || id === 'Relationship') return !isAnimalClass(kind);
+  if (id === 'Twin') return isMountClass(kind);
+  return true;
+}
 
 export const PROFESSION_TRAITS = new Set(PROFESSIONS);
 export const PROFESSION_LIST = [...PROFESSIONS].sort(byName(traitName));
@@ -244,8 +258,10 @@ export const itemRarity = kind => ITEM_RARITY[kind] || 0;
 export const RARITY_NAMES = ['Common', 'Uncommon', 'Rare', 'Legendary'];
 export const itemTypeName = kind => ITEM_TYPES[kind] || '';
 
-// Quality stars 1–3 exist in the game; Legendary items are never improved.
-export const itemQualityMax = kind => itemRarity(kind) === 3 ? 0 : 3;
+// Whether the red star (quality 10) changes an item's stats: only some arena
+// champions' armor has bonuses reserved for it. Everything else counts as
+// having no stars, since the game applies no quality multiplier at 10.
+export const gainsFromRedStar = kind => (ITEM_BONUSES[kind] || []).some(b => b[4] === RED_QUALITY);
 
 // ---------------------------------------------------------------------------
 // Gear stats as the game computes them (st.item.Quality: computeBonus,
@@ -258,14 +274,14 @@ const C = ITEM_CONSTS;
 function scaleItemValue(attr, v, rarity, quality, helmet) {
   let r = Math.floor(v);
   if (attr === 'Guard') {
-    if (quality !== 10) r += quality;
+    if (quality !== RED_QUALITY) r += quality;
     if (rarity === 1) r += 1; else if (rarity === 2) r += 2;
   }
   if (ATTRIBUTE_INFO[attr]?.[2]) return r;
   const rarityMul = [null, C.ItemRarityBonusU, C.ItemRarityBonusR, C.ItemRarityBonusL][rarity];
   const withRarity = rarityMul ? Math.max(Math.round(v * rarityMul), r + (rarity === 1 ? 1 : 2)) : r;
   const qualityMul = [null, C.ItemQualityBonus1, C.ItemQualityBonus2, C.ItemQualityBonus3][quality];
-  if (!qualityMul) return withRarity;                  // quality 0, or 10 (fixed legendary)
+  if (!qualityMul) return withRarity;                  // no stars, or the red one
   const h = helmet ? C.ItemQualityBonusHelmet : 0;
   return Math.max(Math.round(withRarity * (qualityMul + h)), withRarity + quality);
 }
@@ -313,7 +329,7 @@ export function itemTooltip(kind, level = 1, quality = 0) {
   return [
     itemName(kind),
     head.filter(Boolean).join(' · '),
-    `At level ${st.level}${quality ? `, quality ${quality}` : ''}${st.madeAtLevel && st.madeAtLevel !== st.level ? ` (made at level ${st.madeAtLevel})` : ''}:`,
+    `At level ${st.level}${quality === RED_QUALITY ? ', red star' : quality ? `, quality ${quality}` : ''}${st.madeAtLevel && st.madeAtLevel !== st.level ? ` (made at level ${st.madeAtLevel})` : ''}:`,
     ...st.bonuses.map(b => `  ${b.value >= 0 ? '+' : ''}${b.value}${b.percent ? '%' : ''} ${b.name}`),
     st.requiredLevel ? `Requires unit level ${st.requiredLevel}` : 'No level requirement',
     st.skill ? `Skill: ${st.skill}` : null,

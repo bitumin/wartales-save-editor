@@ -3,7 +3,7 @@
 // live on the chips (data-mode = existing | add | remove) and are read back
 // with `pendingChips`.
 
-import { el } from '../dom.js';
+import { el, option, select } from '../dom.js';
 import { picker } from './picker.js';
 
 // items:   [{ id, locked?: string }]   (locked = reason the chip can't be removed)
@@ -16,7 +16,10 @@ import { picker } from './picker.js';
 // level:   optional { max: id → number of levels (≤ 1: none), of: id → current
 //          0-based level, title } — a button on each chip that steps through
 //          the levels (data-level: 0 = ☆, then one ★ per level), e.g. a horse trait
-export function chipEditor({ items, groups, label, hint = () => '', role, max, placeholder, onChange, star = null, level = null, title = null }) {
+// target:  optional { allowed: id → bool, of: id → current value, options: id →
+//          [[value, text], …], title } — a select on each chip (data-target),
+//          e.g. the unit a trait is about; '0' = none
+export function chipEditor({ items, groups, label, hint = () => '', role, max, placeholder, onChange, star = null, level = null, target = null, title = null }) {
   const list = el('div', { class: 'chips', data: { chips: role } });
   const titleFor = id => (label(id) === id ? id : `${label(id)} · ${id}`) + (title?.(id) ? ` — ${title(id)}` : '');
   const present = () => new Set([...list.querySelectorAll('.chip:not(.remove)')].map(c => c.dataset.id));
@@ -46,8 +49,17 @@ export function chipEditor({ items, groups, label, hint = () => '', role, max, p
       paint();
       c.append(lb);
     };
-    // A locked chip can't be removed, but can still be starred or levelled.
-    if (locked) { c.classList.add('locked'); addStar(); addLevel(); c.append(el('span', { class: 'chip-lock', text: '🔒', 'aria-hidden': 'true' })); return c; }
+    const addTarget = () => {
+      if (!target?.allowed(id)) return;
+      c.dataset.target = c.dataset.targetOrig = String(mode === 'existing' ? target.of(id) : 0);
+      const s = select(target.options(id).map(([v, text]) => option(v, text)), c.dataset.target, { class: 'chip-target', title: target.title, 'aria-label': `${label(id)}: ${target.title}` });
+      const paint = () => { s.value = c.dataset.target; c.toggleAttribute('data-target-dirty', c.dataset.target !== c.dataset.targetOrig); };
+      s.addEventListener('change', () => { c.dataset.target = s.value; paint(); onChange(); });
+      c._paintTarget = paint;
+      c.append(s);
+    };
+    // A locked chip can't be removed, but can still be starred, levelled or retargeted.
+    if (locked) { c.classList.add('locked'); addStar(); addLevel(); addTarget(); c.append(el('span', { class: 'chip-lock', text: '🔒', 'aria-hidden': 'true' })); return c; }
     const btn = el('button', { type: 'button', class: 'chip-x', text: '×' });
     const sync = () => {
       const m = c.dataset.mode;
@@ -63,6 +75,7 @@ export function chipEditor({ items, groups, label, hint = () => '', role, max, p
     sync();
     addStar();
     addLevel();
+    addTarget();
     c.append(btn);
     return c;
   };
@@ -93,4 +106,5 @@ export function resetChips(root) {
   root.querySelectorAll('.chip[data-mode="remove"]').forEach(c => c.querySelector('.chip-x')?.click());
   root.querySelectorAll('.chip[data-star]').forEach(c => { if (c.dataset.star !== c.dataset.starOrig) c.querySelector('.chip-star')?.click(); });
   root.querySelectorAll('.chip[data-level]').forEach(c => { if (c.dataset.level !== c.dataset.levelOrig) { c.dataset.level = c.dataset.levelOrig; c._paintLevel?.(); } });
+  root.querySelectorAll('.chip[data-target-dirty]').forEach(c => { c.dataset.target = c.dataset.targetOrig; c._paintTarget?.(); });
 }

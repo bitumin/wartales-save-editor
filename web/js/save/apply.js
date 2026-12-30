@@ -12,6 +12,7 @@
 //   talents?:   { add?: [id], remove?: [id] },   (troop talents, Progress.learntMeta)
 //   companions: [{ key (uid), name, label, class?, resetBuild?, ints?: {field: v}, rank?,
 //                  stats?: {attr: total}, traitAdd?: [], traitRemove?: [],
+//                  traitTargets?: {trait: unit uid | 0},
 //                  skillAdd?: [], skillRemove?: [], equipKinds?: {slot: kind},
 //                  equip?: [{slot, field, val}], professions?: {name: level},
 //                  unequip?: [slot], equipAdd?: {slot: {kind, level, quality}},
@@ -22,7 +23,7 @@
 // }
 
 import { pack, setVarint, unpack } from '../codec.js';
-import { RESOURCE_LABEL, UNIT_RANK_NAMES, WEREWOLF_INJECTIONS, isAnimalClass, isMountClass, itemSubclassFor } from '../catalog.js';
+import { RESOURCE_LABEL, TRAIT_COUNTERPART, UNIT_RANK_NAMES, WEREWOLF_INJECTIONS, isAnimalClass, isMountClass, itemSubclassFor } from '../catalog.js';
 import { buildModel } from './model.js';
 import { PLAGUED_CLASS, WEREWOLF_CLASS, registerClass, registerPlaguedClass } from './hxbit.js';
 import {
@@ -32,7 +33,7 @@ import { partyUnits, sumUpgrades } from './unit.js';
 import {
   addTrait, baseClassOf, rewriteJobTrait, setJobLevel, setJobRef, clearCompanionEquipment, equipNewItem, patchCompanionInt, patchCompanionRank,
   patchEquipmentInt, patchProfession, removeTrait, removeUnit, resetCompanionBuild, rewriteClass,
-  rewriteEquipmentKind, addStatus, removeStatus, setHorsemanClass, setHorsemanSkills, setMount, clearMounts, setTraitLevel, cancelHorsemanGoal, setPlaguedClass, PLAGUED_STATUS, setSkillLevel, setWerewolfClass, WEREWOLF_GENES, setLearntSkills, setUnitFlags, setUnitPersonality, setUnitTitle, setUpgradeTotal,
+  rewriteEquipmentKind, addStatus, removeStatus, setHorsemanClass, setHorsemanSkills, setMount, clearMounts, setTraitLevel, setTraitTarget, cancelHorsemanGoal, setPlaguedClass, PLAGUED_STATUS, setSkillLevel, setWerewolfClass, WEREWOLF_GENES, setLearntSkills, setUnitFlags, setUnitPersonality, setUnitTitle, setUpgradeTotal,
   unequipItem,
 } from './unit-edit.js';
 import {
@@ -326,6 +327,22 @@ export function applyEdits(srcBody, edits, srcHeader = null) {
     }
   }
 
+  // Trait targets, once every unit has its final traits. Paired traits (couple,
+  // owner / pet, twins) are mirrored on the target, as the game does, unless
+  // the edits already say something about the target's side.
+  for (const cp of edits.companions.filter(c => !c.remove)) {
+    for (const [tn, to] of Object.entries(cp.traitTargets || {})) {
+      const uid = Number(cp.key), P = cp.label ?? cp.name, name = to ? unitByUid(to)?.name ?? `#${to}` : 'nobody';
+      if (!step(() => setTraitTarget(body, unitByUid(uid), tn, to), `${P}: trait ${tn} → ${name}`) || !to) continue;
+      const back = TRAIT_COUNTERPART[tn], other = unitByUid(to), theirs = edits.companions.find(c => Number(c.key) === to);
+      if (!back || !other || theirs?.remove || theirs?.traitTargets?.[back] !== undefined || theirs?.traitRemove?.includes(back)) continue;
+      const has = other.post.traits.find(t => t.trait_kind === back);
+      if (has?.target_uid === uid) continue;
+      if (!has && !step(() => addTrait(body, unitByUid(to), back), r => `${name}: trait ${back} added (uid ${r.uid})`)) continue;
+      step(() => setTraitTarget(body, unitByUid(to), back, uid), `${name}: trait ${back} → ${cp.name}`);
+    }
+  }
+
   // 5. Roster removals, after all unit edits.
   for (const cp of edits.companions.filter(c => c.remove)) {
     const u = unitByUid(Number(cp.key));
@@ -459,6 +476,11 @@ export async function packAndVerify(state, body, edits, placements = [], header 
     for (const [tn, lv] of Object.entries(cp.traitLevels || {})) {
       const got = rt.post.traits.find(t => t.trait_kind === tn)?.level;
       check(got === lv, `${P}: trait ${tn} ${got ?? '—'}★`, `${lv}★`);
+    }
+    for (const [tn, to] of Object.entries(cp.traitTargets || {})) {
+      const nameOf = uid => (uid ? party.find(c => c.uid === uid)?.name ?? `#${uid}` : 'nobody');
+      const got = rt.post.traits.find(t => t.trait_kind === tn)?.target_uid;
+      check(got === to, `${P}: trait ${tn} → ${got == null ? 'missing' : nameOf(got)}`, nameOf(to));
     }
     if (cp.horsemanSkills && rt.sub?.horseman.obj) {
       const h = rt.sub.horseman, { levels, active } = cp.horsemanSkills;

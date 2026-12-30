@@ -121,12 +121,15 @@ function traitsOf(m, u) {
   const traits = arr.items.map(it => {
     const t = it.obj;
     if (!t) return { kind: 'existing', uid: it.uid, start_off: it.start, next_off: it.end };
+    const target = fieldOff(t, 'target') == null ? null : refAt(m, fieldOff(t, 'target'));
     const inner = it.def ? objectsIn(m, it.start, it.end) : [];
     return {
       kind: 'new', uid: it.uid, isRef: !it.def, obj: t,
       trait_kind: str(m, fieldOff(t, 'kind')),
       level: int(m, fieldOff(t, 'level')), level_off: fieldOff(t, 'level'),
       xp: int(m, fieldOff(t, 'xp')), xp_off: fieldOff(t, 'xp'),
+      target_off: fieldOff(t, 'target') ?? null, target_uid: target?.uid || 0, target_def: !!target?.def,
+      target_name: target?.obj?.cls === 'st.Unit' ? str(m, fieldOff(target.obj, 'name')) : null,
       start_off: it.start, next_off: it.end,
       hasEmbeddedUnit: inner.some(o => o.cls === 'st.Unit'),
     };

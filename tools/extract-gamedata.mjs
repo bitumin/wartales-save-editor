@@ -205,6 +205,8 @@ export const CLASS_NAMES = ${JSON.stringify(classNames)};
 export const ITEM_NAMES = ${JSON.stringify(itemNames)};
 // Every trait id in the game, in data order.
 export const ALL_TRAITS = ${JSON.stringify(sheet('trait').map(l => l.id))};
+// Traits that name another unit in their description (st.UnitTrait.target).
+export const TARGET_TRAITS = ${JSON.stringify(sheet('trait').filter(l => /::target::/.test(l.desc || '')).map(l => l.id))};
 // Every unit class id in the game, in data order.
 export const ALL_CLASSES = ${JSON.stringify(sheet('unitClass').map(l => l.id))};
 // Skills that appear in any class tree: id → [name, passive (1) / active (0)].

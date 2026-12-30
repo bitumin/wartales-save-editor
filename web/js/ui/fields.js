@@ -2,8 +2,9 @@
 // editor can tell what changed, and number inputs that enforce the range
 // the underlying save field can actually hold.
 
-import { el, select } from '../dom.js';
-import { clampToRange, describeRange, fitsRange } from '../limits.js';
+import { el, option, select } from '../dom.js';
+import { ITEM_QUALITIES, RED_QUALITY, clampToRange, describeRange, fitsRange } from '../limits.js';
+import { gainsFromRedStar } from '../catalog.js';
 
 // Integer input bound to `range` ({min, max, width} from limits.js). Out of
 // range values are clamped when the field is committed (blur / Enter), and
@@ -51,6 +52,21 @@ export function checkbox(checked, attrs = {}) {
 
 export function trackedSelect(options, value, attrs = {}) {
   return select(options, value, { ...attrs, data: { orig: value, ...(attrs.data || {}) } });
+}
+
+export const qualityLabel = q => (q === RED_QUALITY ? 'Red' : q ? '★'.repeat(q) : '–');
+
+// Quality stars of a gear item. `orig` is the value in the save, which differs
+// from `cur` once another item has been picked for the slot.
+export function qualitySelect(cur, kind, attrs = {}, orig = cur) {
+  const s = trackedSelect([
+    ...ITEM_QUALITIES.map(q => option(String(q), qualityLabel(q))),
+    ITEM_QUALITIES.includes(cur) ? null : option(String(cur), `? ${cur}`),
+  ], String(cur), { ...attrs, class: 'quality', data: { ...attrs.data, orig: String(orig) } });
+  s.title = 'Quality. ★ to ★★★ raise the stats by 10 / 20 / 30% (30 / 40 / 50% on helmets), on legendary gear too. '
+    + (gainsFromRedStar(kind) ? 'The red star gives this item its arena champion stats.'
+      : 'The red star is only a mark on this item: its stats are those of no stars.');
+  return s;
 }
 
 // Current value of a tracked control, or undefined when unchanged/invalid.

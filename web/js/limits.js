@@ -23,10 +23,15 @@ export const LIMITS = {
   pathXp:         [0, 10_000_000],
   talentEntries:  500,         // st.player.Progress.learntMeta length
   itemLevel:      [0, 0x7fffffff],
-  itemQuality:    [0, 4],
   quantity:       [0, RESOURCE_MAX],
   f32:            [-999_999_999, 999_999_999],   // |v| < 1e9 sanity check
 };
+
+// Gear qualities the game knows: 0–3 stars, and 10, the red star of arena
+// gear. Any other value makes st.item.Quality.scaleValue and getBasePrice
+// throw ("Unknown quality"), so nothing else may be written.
+export const RED_QUALITY = 10;
+export const ITEM_QUALITIES = [0, 1, 2, 3, RED_QUALITY];
 
 export const f32Sane = v => Number.isFinite(v) && Math.abs(v) < 1e9;
 
@@ -69,8 +74,8 @@ export function describeRange({ min, max, width }) {
   return `${fmt(min)} to ${fmt(max)}`;
 }
 
-// In-game caps from data.cdb (MaxLevelLock, MaxJobLevel, PathMaxLevel, the
-// quality star tiers). Inputs use these, widened to include whatever value
+// In-game caps from data.cdb (MaxLevelLock, MaxJobLevel,
+// PathMaxLevel). Inputs use these, widened to include whatever value
 // the save already holds so existing data is never flagged.
 export const GAME = {
   unitLevel:   [1, 15],
@@ -83,7 +88,6 @@ export const GAME = {
   // a 32-bit integer holds (one alone would overflow past level 70). Level 0
   // or less means "use the default level".
   itemLevel:   [1, 40],
-  itemQuality: [0, 3],
 };
 export const capped = (cur, game, parser) =>
   [Math.max(parser[0], Math.min(game[0], cur)), Math.min(parser[1], Math.max(game[1], cur))];

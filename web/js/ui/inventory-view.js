@@ -4,11 +4,11 @@
 
 import { el, option } from '../dom.js';
 import {
-  ITEM_CATEGORIES, addableItems, isGear, itemCategory, itemQualityMax, itemSubclassFor,
+  ITEM_CATEGORIES, addableItems, isGear, itemCategory, itemSubclassFor,
 } from '../catalog.js';
 import { anyWidthRange, capped, GAME, LIMITS } from '../limits.js';
 import { slotRemovalBlocker, stackFor } from '../save/inventory.js';
-import { changedValue, checkbox, flash, help, intInput } from './fields.js';
+import { changedValue, checkbox, flash, help, intInput, qualitySelect } from './fields.js';
 import { picker } from './picker.js';
 import { itemGroups, itemOption } from './options.js';
 
@@ -53,13 +53,10 @@ export class InventoryView extends HTMLElement {
   amountCells(kind, s, attrs) {
     if (isGear(kind) || s?.item.level_off != null) {
       const lv = s ? s.item.level : 1, q = s ? s.item.quality : 0;
-      const qmax = itemQualityMax(kind);
       return el('span', { class: 'gear-nums' },
         intInput(lv, anyWidthRange(capped(lv, GAME.itemLevel, LIMITS.itemLevel)),
           { ...attrs, data: { ...attrs.data, field: 'level' }, 'aria-label': 'level', title: 'Item level. The game generates gear up to 15; a higher level scales the stats further (about 25% a level) and still only needs a level-15 unit. The editor stops at 40 to keep the numbers well inside what the game can hold.' }),
-        (qmax === 0 && !q) ? el('span', { class: 'muted', text: '—', title: "Legendary items can't be improved" })
-          : intInput(q, anyWidthRange(capped(q, [0, qmax], LIMITS.itemQuality)),
-              { ...attrs, data: { ...attrs.data, field: 'quality' }, 'aria-label': 'quality', title: 'Quality: 0 = base, 1–3 = stars' }),
+        qualitySelect(q, kind, { ...attrs, data: { ...attrs.data, field: 'quality' }, 'aria-label': 'quality' }),
         // Gear never stacks, so a number of pieces means that many slots: for a
         // new row how many to add, for an existing one how many more like it.
         el('span', { class: 'muted small', text: s ? '+' : '×' }),
@@ -161,7 +158,7 @@ export class InventoryView extends HTMLElement {
       if (v === undefined) continue;
       const key = inp.dataset.slot;
       if (!bySlot.has(key)) bySlot.set(key, { inv: this.inv.id, slot: Number(key), name: inp.dataset.name });
-      bySlot.get(key)[inp.dataset.field] = v;
+      bySlot.get(key)[inp.dataset.field] = Number(v);
     }
     for (const cb of this.querySelectorAll('[data-role="inv-remove"]:checked')) {
       bySlot.set(cb.dataset.slot, { inv: this.inv.id, slot: Number(cb.dataset.slot), name: cb.dataset.name, remove: true });

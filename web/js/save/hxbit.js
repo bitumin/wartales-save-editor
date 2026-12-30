@@ -161,7 +161,10 @@ const nullable = (f) => f.opt || !FIXED.has(f.type?.t);
 // each object is { uid, cls, start, clidOff, dataStart, end, parent,
 // fields: [{ name, off }] } in the order objects are first written (parent =
 // { uid, field } of the object whose field defined it), and refs maps each uid
-// to the [start, end) ranges of every later reference to it. Throws with a byte offset on any
+// to the [start, end) ranges of every later reference to it. sites lists every
+// non-null reference or definition in file order, with the type its field
+// declares (which decides how a definition's class id is written): { start,
+// end (of the uid), uid, declared, anyRef }. Throws with a byte offset on any
 // structure it can't follow.
 export function walkSave(body) {
   const header = readHeader(body);
@@ -174,6 +177,7 @@ export function walkSave(body) {
   const seen = new Set();
   const objects = [];
   const refs = new Map();
+  const sites = [];
   let context = null;                           // { uid, field } being read
   let p = header.contentStart;
 
@@ -185,6 +189,7 @@ export function walkSave(body) {
     const start = p;
     const uid = varint();
     if (uid === 0) return null;
+    sites.push({ start, end: p, uid, declared, anyRef });
     if (seen.has(uid)) {
       if (!refs.has(uid)) refs.set(uid, []);
       refs.get(uid).push([start, p]);
@@ -278,5 +283,5 @@ export function walkSave(body) {
   }
 
   ref('st.GameState', true);
-  return { header, objects, refs, end: p };
+  return { header, objects, refs, sites, end: p };
 }

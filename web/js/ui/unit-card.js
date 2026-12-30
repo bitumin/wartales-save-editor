@@ -1,19 +1,19 @@
 // One party unit: a collapsible card with every editable field. `collect()`
 // returns the unit's edit object for applyEdits, or null when unchanged.
 
-import { el, option } from '../dom.js';
+import { el, option, select } from '../dom.js';
 import {
   ALL_TREE_SKILLS, BASE_STATS, FACTION_PASSIVE_GROUPS, PROFESSION_LIST, KNOWN_FLAGS_MASK, PERSONALITY_VALUES, RECRUITABLE_CLASSES, TITLES, titleText,
   TRAIT_OPTIONS, HORSEMAN_TREE, WEREWOLF_INJECTIONS, UPGRADABLE_SKILLS, UNIT_FLAG_BITS, UNIT_FLAG_NAMES, UNIT_RANK_NAMES, LEGACY_RANK_COUNT, isAnimalClass, isMountClass, traitLevels, classBaseStat, className, classTree,
-  isPassiveSkill, isTwoHanded, itemFixedLevel, itemName, itemOptionsFor, itemSubclassFor, itemQualityMax, itemsForSlot, personalityName,
-  skillName, traitName,
+  isPassiveSkill, isTwoHanded, itemFixedLevel, itemName, itemOptionsFor, itemSubclassFor, itemsForSlot, personalityName,
+  skillName, traitHasTarget, traitName, traitTargetFits,
 } from '../catalog.js';
-import { anyWidthRange, capped, GAME, LIMITS } from '../limits.js';
+import { anyWidthRange, capped, GAME, ITEM_QUALITIES, LIMITS } from '../limits.js';
 import { varintWidth } from '../codec.js';
 import { sumUpgrades } from '../save/unit.js';
 import { UNIT_INT_FIELDS, slotBlocked, subclassRemovalBlocker, traitRemovalBlocker } from '../save/unit-edit.js';
 import { chipEditor, pendingChips } from './chips.js';
-import { changedValue, checkbox, field, heading, help, intInput, trackedSelect } from './fields.js';
+import { changedValue, checkbox, field, heading, help, intInput, qualityLabel, qualitySelect, trackedSelect } from './fields.js';
 import { picker } from './picker.js';
 import { SLOT_LABELS, classGroups, itemGroups, itemOption } from './options.js';
 
@@ -283,11 +283,13 @@ export class UnitCard extends HTMLElement {
     if (!c.slots.length) return el('p', { class: 'warn', text: 'Equipment could not be located for this unit.' });
     const rows = c.slots.map(s => s.kind === 'new' ? this.filledSlotRow(s) : this.emptySlotRow(s));
     const bulk = f => {
-      const inp = el('input', { type: 'number', min: 0, step: 1, placeholder: 'all', 'aria-label': `set every item's ${f}` });
+      const attrs = { 'aria-label': `set every item's ${f}` };
+      const inp = f === 'quality' ? select([option('', 'all'), ...ITEM_QUALITIES.map(q => option(String(q), qualityLabel(q)))], '', attrs)
+        : el('input', { type: 'number', min: 0, step: 1, placeholder: 'all', ...attrs });
       inp.addEventListener('change', () => {
         const v = Number(inp.value);
         if (inp.value === '' || !Number.isInteger(v)) return;
-        for (const t of this.querySelectorAll(`input[data-field="${f}"][data-role="equip"], input[data-field="${f}"][data-role="equip-new"]`)) {
+        for (const t of this.querySelectorAll(`[data-field="${f}"][data-role="equip"], [data-field="${f}"][data-role="equip-new"]`)) {
           if (t.disabled) continue;
           t.value = String(v);
           t.dispatchEvent(new Event('change', { bubbles: true }));   // clamps per field
@@ -308,19 +310,6 @@ export class UnitCard extends HTMLElement {
   levelInput(cur, attrs, orig = cur) {
     return intInput(cur, anyWidthRange(capped(orig, GAME.itemLevel, LIMITS.itemLevel)),
       { title: 'Item level. The game generates gear up to 15; a higher level scales the stats further (about 25% a level) and still only needs a level-15 unit. The editor stops at 40 to keep the numbers well inside what the game can hold.', ...attrs, data: { ...attrs.data, orig: String(orig) } });
-  }
-
-  // Quality stars for `kind`. The range is widened to the stored value only
-  // while the stored item is shown (`widen`), so picking a legendary locks
-  // quality at 0.
-  qualityInput(cur, kind, attrs, orig = cur, widen = true) {
-    const max = itemQualityMax(kind);
-    if (max === 0 && !cur && !orig) return el('span', { class: 'muted', text: '—', title: "Legendary items can't be improved" });
-    const range = widen ? capped(cur, [0, max], LIMITS.itemQuality) : [0, max];
-    const inp = intInput(cur, anyWidthRange(range), { ...attrs, data: { ...attrs.data, orig: String(orig) },
-      title: range[1] === 0 ? "Legendary items can't be improved" : 'Quality: 0 = base, 1–3 = improvement stars' });
-    inp.disabled = range[1] === 0;
-    return inp;
   }
 
   // Animals wear a collar where people carry a backpack.
@@ -369,7 +358,7 @@ export class UnitCard extends HTMLElement {
       ...(itemSubclassFor(kind) === 'Item'                // accessories etc. have no level / quality
         ? [dash(), dash()]
         : [el('td', null, this.levelInput(itemFixedLevel(kind) || 1, { data: { role: 'equip-new', field: 'level' }, 'aria-label': 'level' })),
-           el('td', null, this.qualityInput(0, kind, { data: { role: 'equip-new', field: 'quality' }, 'aria-label': 'quality' }))]),
+           el('td', null, qualitySelect(0, kind, { data: { role: 'equip-new', field: 'quality' }, 'aria-label': 'quality' }))]),
     ];
   }
 
@@ -386,22 +375,22 @@ export class UnitCard extends HTMLElement {
     const numAttrs = f => ({ data: { role: 'equip', slot: s.slot, field: f }, 'aria-label': `${s.slot} ${f}` });
     const num = f => s[`${f}_off`] == null ? el('span', { class: 'muted', text: '—' })
       : f === 'level' ? this.levelInput(s.level, numAttrs('level'))
-      : this.qualityInput(s.quality, s.item_kind, numAttrs('quality'));
+      : qualitySelect(s.quality, s.item_kind, numAttrs('quality'));
     const referenced = !!slotBlocked(this.comp, s);
     const box = checkbox(false, { data: { role: 'unequip', slot: s.slot }, disabled: referenced });
     const unequip = el('label', { class: 'x-toggle', title: referenced
         ? "This item is referenced elsewhere in the save, so it can't be removed safely" : 'Remove this item from the slot (you can then pick a replacement)' }, box, '×');
     const current = [el('td', null, kindCell), el('td', null, num('level')), el('td', null, num('quality'))];
-    // Level and quality follow the picked item: it takes its creation level
-    // if it has one, and a legendary drops its quality stars.
+    // The level follows the picked item (its creation level, if it has one);
+    // the quality carries over.
     if (groups && s.level_off != null) kindCell.addEventListener('change', () => {
       const kind = kindCell.value, same = kind === s.item_kind;
       const [, lvCell, qCell] = current;
       const lv = Number(lvCell.querySelector('input')?.value) || s.level;
       lvCell.replaceChildren(this.levelInput(same ? s.level : itemFixedLevel(kind) || lv, numAttrs('level'), s.level));
       if (s.quality_off != null) {
-        const q = Number(qCell.querySelector('input')?.value ?? s.quality);
-        qCell.replaceChildren(this.qualityInput(same ? s.quality : Math.min(q, itemQualityMax(kind)), kind, numAttrs('quality'), s.quality, same));
+        const q = Number(qCell.querySelector('select')?.value ?? s.quality);
+        qCell.replaceChildren(qualitySelect(same ? s.quality : q, kind, numAttrs('quality'), s.quality));
       }
       this.changed();
     });
@@ -522,10 +511,22 @@ export class UnitCard extends HTMLElement {
       id: t.trait_kind,
       locked: traitRemovalBlocker(this.comp, t) ? `Can't be removed: ${traitRemovalBlocker(this.comp, t)}` : null,
     }));
-    return this.section('Traits',
+    // Party units a trait can point at, plus whoever it points at now.
+    const targetOf = id => post.traits.find(t => t.trait_kind === id)?.target_uid || 0;
+    const targets = id => {
+      const now = targetOf(id), party = this.ctx.party || [];
+      const list = party.filter(p => p.uid !== this.comp.uid && (p.uid === now || traitTargetFits(id, p.kind)));
+      if (now && !list.some(p => p.uid === now)) list.unshift({ uid: now, name: post.traits.find(t => t.trait_kind === id).target_name || `unit #${now}` });
+      const twice = p => list.some(x => x !== p && x.name === p.name);
+      return [['0', '(nobody)'], ...list.map(p => [String(p.uid), twice(p) ? `${p.name} (${className(p.kind)}, #${p.idx})` : p.name])];
+    };
+    return this.section(['Traits', 'Couple, Owner, Pet, Admirer, Bully and Fated Twin are about another unit: pick it on the pill. '
+      + 'For Couple, Owner / Pet and Fated Twin the other unit gets the matching trait too, as in the game; a former partner keeps theirs until you change it. '
+      + 'Admirer and Bully give a bonus that grows with how good or bad the relationship already is.'],
       chipEditor({ items, groups: this.traitGroups(), label: traitName, role: 'trait',
         level: { max: traitLevels, of: id => post.traits.find(t => t.trait_kind === id)?.level, title: 'Trait level: ☆ base, then ★ to ★★★ — click to step through' },
-        max: LIMITS.traitEntries, placeholder: 'Add a trait…', onChange: () => this.changed() }));
+        max: LIMITS.traitEntries, placeholder: 'Add a trait…',
+        target: { allowed: id => traitHasTarget(id) || !!targetOf(id), of: targetOf, options: targets, title: 'The unit this trait is about' }, onChange: () => this.changed() }));
   }
 
   renderFlags() {
@@ -606,7 +607,8 @@ export class UnitCard extends HTMLElement {
     const kinds = gather('equip-kind', i => i.dataset.slot);
     if (kinds) { for (const s of skip) delete kinds[s]; if (Object.keys(kinds).length) set('equipKinds', kinds); }
     const equip = q('equip').filter(i => !skip.has(i.dataset.slot))
-      .map(i => ({ slot: i.dataset.slot, field: i.dataset.field, val: changedValue(i) })).filter(e => e.val !== undefined);
+      .map(i => ({ slot: i.dataset.slot, field: i.dataset.field, val: changedValue(i) }))
+      .filter(e => e.val !== undefined).map(e => ({ ...e, val: Number(e.val) }));
     if (equip.length) set('equip', equip);
     const adds = {};
     for (const row of this.querySelectorAll('tr[data-add-kind]')) {
@@ -626,6 +628,12 @@ export class UnitCard extends HTMLElement {
     for (const ch of this.querySelectorAll('[data-chips="trait"] .chip[data-level]'))
       if (ch.dataset.mode !== 'remove' && ch.dataset.level !== (ch.dataset.mode === 'add' ? '0' : ch.dataset.levelOrig)) traitLv[ch.dataset.id] = Number(ch.dataset.level);
     if (Object.keys(traitLv).length) set('traitLevels', traitLv);
+
+    // Units picked on the trait pills ("Pet of …").
+    const targets = {};
+    for (const ch of this.querySelectorAll('[data-chips="trait"] .chip[data-target]'))
+      if (ch.dataset.mode !== 'remove' && ch.dataset.target !== ch.dataset.targetOrig) targets[ch.dataset.id] = Number(ch.dataset.target);
+    if (Object.keys(targets).length) set('traitTargets', targets);
 
     // Stars on the skill pills: changed ones, starred new ones, and starred ones being removed.
     const levels = {};
