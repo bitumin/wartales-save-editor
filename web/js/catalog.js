@@ -5,7 +5,7 @@
 import {
   ALL_CLASSES, ALL_TRAITS, ANIMAL_CLASSES, ANIMAL_ARMOR_KIND, HORSE_TRAITS, MOUNT_CLASSES, ATTRIBUTE_DEFAULTS, CLASS_NAMES, CLASS_STATS, CLASS_WEAPONS, CLASS_TREES, ITEM_NAMES, ITEM_RARITY, ITEM_TYPES, ITEM_TYPE_PARENTS,
   SKILLS, TARGET_TRAITS, TRAIT_NAMES, UP_VALUE_LEVEL_REF, ITEM_GEAR, ITEM_BONUSES, TYPE_BASE_BONUS, TWO_HANDED_TYPES, ATTRIBUTE_INFO,
-  GEAR_SKILL_NAMES, ITEM_CONSTS, TALENT_GROUPS, TALENT_REQUIRES, VALOUR,
+  GEAR_SKILLS, ITEM_EFFECTS, ITEM_SKILL_LEVEL, LOCKED_SKILL_GEAR, ITEM_CONSTS, TALENT_GROUPS, TALENT_REQUIRES, VALOUR,
 } from './gamedata.js';
 import { RED_QUALITY } from './limits.js';
 
@@ -317,13 +317,20 @@ export function itemStats(kind, level = 1, quality = 0) {
   return {
     level, madeAtLevel: fixed || null, rarity, bonuses, weight,
     requiredLevel: req || (level <= 2 ? 0 : Math.min(level - 1, C.MaxLevelLock)),
-    skill: skill ? GEAR_SKILL_NAMES[skill] : null, passiveSkill: passive ? GEAR_SKILL_NAMES[passive] : null,
+    skills: [skill, passive].flatMap(id => GEAR_SKILLS[id] || []), effects: ITEM_EFFECTS[kind] || [],
+    skillFromLevel: LOCKED_SKILL_GEAR.includes(kind) ? ITEM_SKILL_LEVEL : 0,
     twoHanded: chain.some(t => TWO_HANDED_TYPES.includes(t)),
   };
 }
 
 // The level the game creates an item at (crafted tiers: 3, 6, 9, 12, 15), or 0.
 export const itemFixedLevel = kind => ITEM_GEAR[kind]?.[1] || 0;
+
+// "Skill: name" and what it does, for the skills a piece of gear grants.
+const skillLines = (skills, from) => skills.flatMap(([name, text, passive]) => {
+  const head = `${passive ? 'Passive' : 'Skill'}${from ? ` (from item level ${from})` : ''}: `;
+  return name ? [head + name, ...text.split('\n').filter(Boolean).map(t => `  ${t}`)] : text ? [head + text] : [];
+});
 
 // Tooltip text for a gear item: one line per fact. null if it isn't gear.
 export function itemTooltip(kind, level = 1, quality = 0) {
@@ -336,9 +343,9 @@ export function itemTooltip(kind, level = 1, quality = 0) {
     `At level ${st.level}${quality === RED_QUALITY ? ', red star' : quality ? `, quality ${quality}` : ''}${st.madeAtLevel && st.madeAtLevel !== st.level ? ` (made at level ${st.madeAtLevel})` : ''}:`,
     ...st.bonuses.map(b => `  ${b.value >= 0 ? '+' : ''}${b.value}${b.percent ? '%' : ''} ${b.name}`),
     st.requiredLevel ? `Requires unit level ${st.requiredLevel}` : 'No level requirement',
-    st.skill ? `Skill: ${st.skill}` : null,
-    st.passiveSkill ? `Passive: ${st.passiveSkill}` : null,
     st.weight ? `Weight ${st.weight}` : null,
+    ...skillLines(st.skills, st.skillFromLevel),
+    ...st.effects.map(t => `Effect: ${t}`),
   ].filter(Boolean);
 }
 

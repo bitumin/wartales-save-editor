@@ -10,9 +10,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { unpack } from '../web/js/codec.js';
 import {
-  ALL_TREE_SKILLS, BASE_STATS, EQUIPMENT_SLOT_NAMES, PROFESSION_LIST, TALENT_GROUPS, classBaseStat, itemStats, FACTION_PASSIVE_GROUPS, PERSONALITY_VALUES, TRAIT_OPTIONS, UNIT_FLAG_BITS, isAnimalClass, isMountClass, traitLevels, addableItems, itemOptionsFor, itemsForSlot,
+  ALL_TREE_SKILLS, BASE_STATS, EQUIPMENT_SLOT_NAMES, PROFESSION_LIST, TALENT_GROUPS, classBaseStat, itemStats, itemTooltip, FACTION_PASSIVE_GROUPS, PERSONALITY_VALUES, TRAIT_OPTIONS, UNIT_FLAG_BITS, isAnimalClass, isMountClass, traitLevels, addableItems, itemOptionsFor, itemsForSlot,
 } from '../web/js/catalog.js';
-import { CLASS_STATS, ITEM_GEAR, UP_VALUE_LEVEL_REF } from '../web/js/gamedata.js';
+import { CLASS_STATS, GEAR_SKILLS, ITEM_GEAR, UP_VALUE_LEVEL_REF } from '../web/js/gamedata.js';
 import { ITEM_QUALITIES, RED_QUALITY } from '../web/js/limits.js';
 import { buildModel } from '../web/js/save/model.js';
 import { findInventories, findResources, slotRemovalBlocker } from '../web/js/save/inventory.js';
@@ -67,6 +67,12 @@ let failed = 0;
       }
       prev = st.bonuses;
     }
+  }
+  // Tooltips describe what every gear skill does, with no placeholder left.
+  for (const kind of Object.keys(ITEM_GEAR)) {
+    const text = itemTooltip(kind).join('\n');
+    if (/::|[<>[\]]|undefined|NaN/.test(text)) bad.push(`${kind} tooltip: ${text}`);
+    for (const id of ITEM_GEAR[kind].slice(2, 4)) if (id && !GEAR_SKILLS[id]?.every(([, t]) => t)) bad.push(`${kind}: ${id} has no description`);
   }
   if (bad.length) { failed++; console.log(`✗ gear stats: ${bad.slice(0, 5).join('; ')}`); }
   else console.log(`✓ gear stats: ${Object.keys(ITEM_GEAR).length} items`);

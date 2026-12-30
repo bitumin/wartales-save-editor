@@ -12,6 +12,9 @@ import { changedValue, checkbox, flash, help, intInput, qualitySelect } from './
 import { picker } from './picker.js';
 import { itemGroups, itemOption } from './options.js';
 
+// Hover text of an item's name: what it does, then its id.
+const itemTitle = (kind, id, at) => [...(itemOption(kind, { level: at?.item.level, quality: at?.item.quality }).detail() || []), id].join('\n');
+
 export class InventoryView extends HTMLElement {
   // inv: from findInventories; model: the save model (for removal checks)
   bind(inv, model) {
@@ -81,7 +84,7 @@ export class InventoryView extends HTMLElement {
     const referenced = !!slotRemovalBlocker(this.model, s);
     const rm = checkbox(false, { data: { role: 'inv-remove', slot: String(s.index), name: kind }, disabled: referenced });
     const row = el('tr', { data: { search: `${o.text} ${kind} ${o.hint}`.toLowerCase(), category: itemCategory(kind) } },
-      el('td', null, el('span', { class: `item-name ${o.cls}`, text: o.text, title: `${kind} · slot ${s.index + 1}` }),
+      el('td', null, el('span', { class: `item-name ${o.cls}`, text: o.text, title: itemTitle(kind, `${kind} · slot ${s.index + 1}`, s) }),
         o.hint ? el('span', { class: 'item-type', text: o.hint }) : null),
       el('td', null, this.amountCells(kind, s, { data: { role: 'inv-item', slot: String(s.index), name: kind } })),
       el('td', null, el('label', { class: 'x-toggle', title: referenced
@@ -96,7 +99,7 @@ export class InventoryView extends HTMLElement {
     if (!stack && this.freeSlots() <= 0) return;
     const o = itemOption(kind);
     const row = el('tr', { class: 'adding', data: { pending: '1', addKind: kind, search: `${o.text} ${kind}`.toLowerCase(), category: itemCategory(kind) } },
-      el('td', null, el('span', { class: `item-name ${o.cls}`, text: o.text, title: kind }),
+      el('td', null, el('span', { class: `item-name ${o.cls}`, text: o.text, title: itemTitle(kind, kind) }),
         stack ? el('span', { class: 'tag new', text: `+ to stack ×${stack.qty}`, title: 'The game keeps one stack per item, so this amount is added to the existing stack' })
               : el('span', { class: 'tag new', text: 'new' })),
       el('td', null, this.amountCells(kind, null, { data: { role: 'inv-new' } })),

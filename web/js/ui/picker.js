@@ -68,9 +68,18 @@ export class ItemPicker extends HTMLElement {
     this.outside = e => { if (!this.contains(e.target)) this.close(); };
     document.addEventListener('pointerdown', this.outside, true);
     this.renderList();
-    // Open upwards when there's no room below.
-    const r = this.button.getBoundingClientRect();
-    this.panel.classList.toggle('up', window.innerHeight - r.bottom < 340 && r.top > window.innerHeight - r.bottom);
+    // Open upwards when there's no room below, and share the room between the
+    // list and the description. The description sits at the panel's free end,
+    // so the list stays put while its length changes.
+    const r = this.button.getBoundingClientRect(), described = this.groups.some(([, items]) => items.some(i => i.detail));
+    const below = window.innerHeight - r.bottom - 60, above = r.top - 120;
+    const up = below < (described ? 480 : 280) && above > below, room = Math.max(up ? above : below, 280);
+    this.panel.classList.toggle('up', up);
+    if (described) {
+      const list = Math.max(130, Math.min(300, room - 250));
+      this.panel.style.setProperty('--list-max', `${list}px`);
+      this.panel.style.setProperty('--detail-max', `${Math.min(400, room - list)}px`);
+    }
     this.search.focus();
   }
 
@@ -125,7 +134,7 @@ export class ItemPicker extends HTMLElement {
   showDetail(it) {
     const lines = it?.detail?.();
     this.detail.hidden = !lines?.length;
-    this.detail.replaceChildren(...(lines || []).map((t, i) => el('div', { class: i ? '' : 'picker-detail-title', text: t })));
+    this.detail.replaceChildren(...(lines || []).map((t, i) => el('div', { class: !i ? 'picker-detail-title' : /^ /.test(t) ? 'picker-detail-sub' : /^(Skill|Passive|Effect)\b/.test(t) ? 'picker-detail-skill' : '', text: t.trim() })));
   }
 
   onKey(e) {

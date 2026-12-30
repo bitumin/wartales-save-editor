@@ -161,7 +161,68 @@ const twoHandedTypes = sheet('itemType').filter(t => (t.props?.flags ?? 0) & 2).
 const attrNames = namesOf('attribute');
 const attributeInfo = Object.fromEntries(sheet('attribute').map(a => [a.id, [attrNames[a.id] || a.id, a.isPercent ? 1 : 0, a.noScaling ? 1 : 0]]));
 const gearSkills = new Set(Object.values(itemGear).flatMap(([, , sk, ps]) => [sk, ps]).filter(Boolean));
-const gearSkillNames = Object.fromEntries([...gearSkills].sort().map(id => [id, skillNames[id] || id]));
+
+// What gear skills do, in the game's own words, with the placeholders filled
+// in as ui.comp.SkillTip.formatSkillDesc does when no unit is at hand: damage
+// is a share of an attribute (minDmg–maxDmg × 10 %).
+const blockText = (sheetName, id, tag) => {
+  const block = (sheetBlocks[sheetName] ??= new Map([...(xml.match(new RegExp(`<sheet name="${sheetName}">([\\s\\S]*?)\\n    </sheet>`))?.[1] || '')
+    .matchAll(/\n {8}<([A-Za-z0-9_]+)>([\s\S]*?)\n {8}<\/\1>/g)].map(m => [m[1], m[2]]))).get(id);
+  return block?.match(new RegExp(`\\n {12}<${tag}>([\\s\\S]*?)</${tag}>`))?.[1].trim() || '';
+};
+const sheetBlocks = {};
+const termName = id => attrNames[id] || blockText('icon', id, 'text') || blockText('status', id, 'name') || skillNames[id] || itemNames[id]
+  || id.replace(/([a-z])([A-Z])/g, '$1 $2');
+const DMG_ATTRIBUTES = [attrNames.Strength, attrNames.Dexterity, `${attrNames.Strength} or ${attrNames.Dexterity}`,
+  `${attrNames.Strength} and ${attrNames.Constitution}`, `${attrNames.Strength}, ${attrNames.Dexterity} and ${attrNames.Constitution}`];
+const unresolved = new Set();
+function plainText(text, id) {
+  return decode(text.replace(/<br\/>/g, '\n')).replace(/<br\/>/g, '\n')
+    .replace(/<\/?(good|bad)>/g, '')
+    .replace(/<apt?>(\d+)<\/apt?>/g, (_, n) => `${n} Valour`)
+    .replace(/<happy>(\d+)<\/happy>(?! Happiness)/g, (_, n) => `${n} Happiness`)
+    .replace(/<(skill|item|trait)>([^<]+)<\/\1>/g, (_, s, ref) => ({ skill: skillNames, item: itemNames, trait: traitNames }[s][ref] || ref))
+    .replace(/<\/?[a-z]+>/g, '')
+    .replace(/\[([A-Za-z0-9_]+)\]/g, (_, t) => termName(t))
+    .replace(/::([^:\s]+)::/g, (_, v) => { unresolved.add(`${id}: ${v}`); return '?'; })
+    .replace(/[ \t]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{2,}/g, '\n').trim();
+}
+function skillText(id) {
+  const l = skillLines.get(id), p = l?.props || {};
+  const own = s => blockText('skill', s, 'props.playerDesc') || blockText('skill', s, 'desc');
+  let text = own(id) || own(p.copyDesc);
+  const put = (token, v) => { if (v != null) text = text.replaceAll(token, v); };
+  for (const [k, v] of Object.entries(p.vars || {})) { put(`::${k}::`, v); put(`::percent_${k}::`, `${v}%`); }
+  for (const b of p.bonuses || []) { put(`::${b.bonus}::`, b.value); put(`::us_${b.bonus}::`, Math.abs(b.value)); put(`::percent_${b.bonus}::`, `${b.value}%`); }
+  const scaled = p.scaledValue != null ? `${p.scaledValue * 10}% ${DMG_ATTRIBUTES[p.scaledValueAttribute ?? p.dmgAttribute ?? 0]}` : p.value;
+  put('::value::', scaled);
+  put('::percent_value::', p.value == null ? null : `${p.value}%`);
+  put('[DIST]', l?.range?.baseDistance);
+  put('[RADIUS]', l?.range?.radius);
+  (p.attributes || []).forEach((a, i) => { put(`[ATTR_${i}]`, a.value); if (!i) put('[ATTR]', a.value); });
+  const [min, max] = [l?.minDmg, l?.maxDmg ?? l?.minDmg].map(d => Math.round(d * 10));
+  put('[DMG]', min > 0 ? `${min === max ? min : `${min}–${max}`}% ${DMG_ATTRIBUTES[p.dmgAttribute ?? 0]} damage` : 'damage');
+  return plainText(text, id);
+}
+// A switch skill stands for others: the first is the player's, or, without a
+// player check in its script, the unit's condition picks one.
+const switchedSkills = id => {
+  const l = skillLines.get(id), list = (l?.props?.switchData?.switchSkills || []).map(s => s.skill);
+  return list.length ? (/isPlayer/.test(l.script || '') ? list.slice(0, 1) : list) : [id];
+};
+// skill id → [[name, what it does, passive], …]
+const gearSkillInfo = Object.fromEntries([...gearSkills].sort().map(id =>
+  [id, switchedSkills(id).map(s => [plainText(skillNames[s] || '', s), skillText(s), PASSIVE_MODES.has(skillLines.get(s)?.mode) ? 1 : 0])]));
+const bonusProps = new Map(sheet('bonus').map(l => [l.id, l.props]));
+// Effects written on the item itself (item.props.bonuses): item id → [text, …].
+const itemEffects = Object.fromEntries(gearItems.filter(l => l.props?.bonuses?.length).map(l => [l.id, l.props.bonuses.map(b => {
+  const p = bonusProps.get(b.bonus) || {}, v = b.value ?? p.fixedValue;
+  let text = blockText('bonus', b.bonus, 'desc');
+  if (v != null) text = text.replaceAll('::value::', v).replaceAll('::us_value::', Math.abs(v)).replaceAll('::percent_value::', `${v}%`);
+  (p.items || []).forEach((x, i) => { text = text.replaceAll(`[COUNT(${i})]`, x.count).replaceAll(`[ITEM(${i})]`, itemNames[x.item] || x.item); });
+  return plainText(text, `${l.id}/${b.bonus}`);
+}).filter(Boolean)]).filter(([, t]) => t.length));
+if (unresolved.size) console.warn('placeholders without a value:', [...unresolved].join(', '));
 const itemConsts = Object.fromEntries(['ItemRarityBonusU', 'ItemRarityBonusR', 'ItemRarityBonusL', 'ItemQualityBonus1',
   'ItemQualityBonus2', 'ItemQualityBonus3', 'ItemQualityBonusHelmet', 'MaxLevelLock'].map(id => {
   const v = constValue(id);
@@ -269,8 +330,14 @@ export const TYPE_BASE_BONUS = ${JSON.stringify(typeBaseBonus)};
 export const TWO_HANDED_TYPES = ${JSON.stringify(twoHandedTypes)};
 // attribute id → [name, shown as %, not scaled by rarity / quality].
 export const ATTRIBUTE_INFO = ${JSON.stringify(attributeInfo)};
-// Names of the skills gear grants.
-export const GEAR_SKILL_NAMES = ${JSON.stringify(gearSkillNames)};
+// Skills gear grants: id → [[name ('' = unnamed), what it does, passive (1) / active (0)], …]; several when
+// the unit's condition decides which one is used.
+export const GEAR_SKILLS = ${JSON.stringify(gearSkillInfo)};
+// Gear whose skill only unlocks from an item level (st.Item.isSkillUnlocked).
+export const LOCKED_SKILL_GEAR = ${JSON.stringify(gearItems.filter(l => l.props?.skillRequireLevel && (l.props.skill || l.props.passiveSkill)).map(l => l.id))};
+export const ITEM_SKILL_LEVEL = ${constValue('ItemSkillRequireLevel')};
+// Other effects of gear: item id → [text, …].
+export const ITEM_EFFECTS = ${JSON.stringify(itemEffects)};
 // Rarity / quality multipliers and the item level cap used for required levels.
 export const ITEM_CONSTS = ${JSON.stringify(itemConsts)};
 // Troop talents by group: [[label, [id, …]], …]; id → prerequisite talents.

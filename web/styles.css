@@ -197,14 +197,17 @@ item-picker { display: block; position: relative; min-width: 0; }
   position: absolute; z-index: 60; top: calc(100% + 3px); left: 0; width: max(100%, 340px); max-width: 92vw;
   background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: 5px; box-shadow: var(--shadow); padding: 6px;
 }
-.picker-panel.up { top: auto; bottom: calc(100% + 3px); }
+.picker-panel.up { top: auto; bottom: calc(100% + 3px); display: flex; flex-direction: column; }
+.picker-panel.up .picker-detail { order: -1; border-top: 0; border-bottom: 1px solid var(--border); margin-bottom: 6px; }
 .picker-search { margin-bottom: 4px; }
-.picker-list { max-height: 300px; overflow-y: auto; }
+.picker-list { scroll-padding-top: 24px; max-height: var(--list-max, 300px); overflow-y: auto; }
 .picker-group { color: var(--accent); font-size: 10.5px; text-transform: uppercase; letter-spacing: .08em; padding: 6px 6px 2px; position: sticky; top: 0; background: var(--surface-2); }
 .picker-opt { display: flex; justify-content: space-between; gap: 8px; padding: 4px 8px; border-radius: 3px; cursor: pointer; font-size: 13px; }
 .picker-opt.active { background: var(--accent-dim); color: var(--bg); }
 .picker-opt.active .picker-hint { color: var(--bg); }
-.picker-detail { border-top: 1px solid var(--border); padding: 6px 10px; font-size: 12px; line-height: 1.45; color: var(--text-dim, var(--text)); white-space: pre; }
+.picker-detail { border-top: 1px solid var(--border); padding: 6px 10px; font-size: 12px; line-height: 1.45; color: var(--text-dim, var(--text)); max-height: var(--detail-max, 260px); overflow-y: auto; overflow-wrap: anywhere; }
+.picker-detail-sub { padding-left: 10px; }
+.picker-detail-skill { color: var(--accent-bright); margin-top: 4px; }
 .picker-detail-title { font-weight: 600; color: var(--text); }
 .picker-opt[aria-selected="true"] { font-weight: 600; }
 .picker-empty { color: var(--text-faint); font-size: 12px; padding: 6px 8px; }
@@ -344,6 +347,9 @@ table.inv tbody tr:hover { background: rgba(201,165,92,.04); }
   .unit-body { padding: 8px; }
   table.inv td:nth-child(2) { width: 110px; }
   .picker-panel { position: fixed; left: 8px; right: 8px; top: 15vh !important; bottom: auto !important; width: auto; }
+  .picker-list { max-height: 34vh; }
+  .picker-detail { max-height: 34vh; }
+  .picker-panel.up { display: block; }
   table.equip, table.equip tbody, table.equip tfoot { display: block; }
   table.equip thead { display: none; }
   table.equip tr { display: grid; grid-template-columns: minmax(0, 1fr) 54px 66px 24px; gap: 4px; padding: 5px 0; align-items: center; }
