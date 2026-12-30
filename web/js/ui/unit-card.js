@@ -524,7 +524,7 @@ export class UnitCard extends HTMLElement {
       + 'For Couple, Owner / Pet and Fated Twin the other unit gets the matching trait too, as in the game; a former partner keeps theirs until you change it. '
       + 'Admirer and Bully give a bonus that grows with how good or bad the relationship already is.'],
       chipEditor({ items, groups: this.traitGroups(), label: traitName, role: 'trait',
-        level: { max: traitLevels, of: id => post.traits.find(t => t.trait_kind === id)?.level, title: 'Trait level: ☆ base, then ★ to ★★★ — click to step through' },
+        level: { max: traitLevels, of: id => post.traits.find(t => t.trait_kind === id)?.level, title: 'Trait level: ★ to ★★★, then the red star (the highest) — click to step through' },
         max: LIMITS.traitEntries, placeholder: 'Add a trait…',
         target: { allowed: id => traitHasTarget(id) || !!targetOf(id), of: targetOf, options: targets, title: 'The unit this trait is about' }, onChange: () => this.changed() }));
   }

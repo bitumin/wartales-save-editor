@@ -355,6 +355,7 @@ table.inv tbody tr:hover { background: rgba(201,165,92,.04); }
 .chip-star { background: none; border: none; padding: 0 0 0 5px; color: var(--text-faint); font-size: 13px; line-height: 1; height: auto; opacity: .45; }
 .chip-star:hover:not(:disabled) { background: none; opacity: 1; }
 .chip-level { background: none; border: none; padding: 0 0 0 6px; color: var(--warn); font-size: 12px; line-height: 1; height: auto; font-variant-numeric: tabular-nums; }
+.chip-level.red { color: var(--danger); }
 .chip-level:hover:not(:disabled) { background: none; color: var(--text); }
 .chip[data-level-dirty] .chip-level { text-decoration: underline; }
 .chip-target { width: auto; max-width: 150px; height: 20px; margin-left: 6px; padding: 0 2px; font-size: 12px; }

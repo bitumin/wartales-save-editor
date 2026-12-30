@@ -103,6 +103,10 @@ const isTavernTrait = id => /^Tavern/.test(id) || id === 'Inkeeper';
 
 // Levelled traits (the horses'): number of levels, 1 for a plain trait.
 export const traitLevels = id => HORSE_TRAITS[id] || 1;
+// A level as the game shows it (st.UnitTrait.getLevelName): ★ to ★★★ for
+// levels 0–2, then the red star.
+export const RED_TRAIT_LEVEL = 3;
+export const traitLevelLabel = lv => (lv >= RED_TRAIT_LEVEL ? 'red ★' : '★'.repeat(Math.max(0, lv) + 1));
 export const isHorseTrait = id => id in HORSE_TRAITS;
 
 // Traits about another unit (couple, pet, owner, admirer…): the unit is the

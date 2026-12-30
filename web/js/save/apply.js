@@ -23,7 +23,7 @@
 // }
 
 import { pack, setVarint, unpack } from '../codec.js';
-import { RESOURCE_LABEL, TRAIT_COUNTERPART, UNIT_RANK_NAMES, WEREWOLF_INJECTIONS, isAnimalClass, isMountClass, itemSubclassFor } from '../catalog.js';
+import { RESOURCE_LABEL, TRAIT_COUNTERPART, UNIT_RANK_NAMES, WEREWOLF_INJECTIONS, isAnimalClass, isMountClass, itemSubclassFor, traitLevelLabel } from '../catalog.js';
 import { buildModel } from './model.js';
 import { PLAGUED_CLASS, WEREWOLF_CLASS, registerClass, registerPlaguedClass } from './hxbit.js';
 import {
@@ -161,7 +161,7 @@ export function applyEdits(srcBody, edits, srcHeader = null) {
       const t = U().post.traits.find(x => x.kind === 'new' && x.trait_kind === tn);
       if (!t) err(`${P}: no trait ${tn} to set a level on`);
       else if (!Number.isInteger(lv) || lv < 0 || lv > 9) err(`${P}: trait ${tn} level ${lv} out of range`);
-      else if (t.level !== lv) step(() => setTraitLevel(body, U(), tn, lv), `${P}: trait ${tn} ${t.level}★ → ${lv}★`);
+      else if (t.level !== lv) step(() => setTraitLevel(body, U(), tn, lv), `${P}: trait ${tn} ${traitLevelLabel(t.level)} → ${traitLevelLabel(lv)}`);
     }
     // Lycanthropy is three things in the save: the class data, the gene status
     // the game derives the form from, and the Werewolf trait (which is what
@@ -475,7 +475,7 @@ export async function packAndVerify(state, body, edits, placements = [], header 
     }
     for (const [tn, lv] of Object.entries(cp.traitLevels || {})) {
       const got = rt.post.traits.find(t => t.trait_kind === tn)?.level;
-      check(got === lv, `${P}: trait ${tn} ${got ?? '—'}★`, `${lv}★`);
+      check(got === lv, `${P}: trait ${tn} ${got == null ? 'missing' : traitLevelLabel(got)}`, traitLevelLabel(lv));
     }
     for (const [tn, to] of Object.entries(cp.traitTargets || {})) {
       const nameOf = uid => (uid ? party.find(c => c.uid === uid)?.name ?? `#${uid}` : 'nobody');

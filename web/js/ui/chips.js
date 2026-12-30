@@ -4,6 +4,7 @@
 // with `pendingChips`.
 
 import { el, option, select } from '../dom.js';
+import { RED_TRAIT_LEVEL, traitLevelLabel } from '../catalog.js';
 import { picker } from './picker.js';
 
 // items:   [{ id, locked?: string }]   (locked = reason the chip can't be removed)
@@ -15,7 +16,7 @@ import { picker } from './picker.js';
 //          each chip (data-star '1' | '0'), e.g. an upgraded skill
 // level:   optional { max: id → number of levels (≤ 1: none), of: id → current
 //          0-based level, title } — a button on each chip that steps through
-//          the levels (data-level: 0 = ☆, then one ★ per level), e.g. a horse trait
+//          the levels (data-level: 0 = ★ … 2 = ★★★, 3 = red star), e.g. a horse trait
 // target:  optional { allowed: id → bool, of: id → current value, options: id →
 //          [[value, text], …], title } — a select on each chip (data-target),
 //          e.g. the unit a trait is about; '0' = none
@@ -42,7 +43,7 @@ export function chipEditor({ items, groups, label, hint = () => '', role, max, p
       const n = level?.max(id) || 1;
       if (n <= 1) return;
       const lb = el('button', { type: 'button', class: 'chip-level', title: level.title });
-      const paint = () => { lb.textContent = Number(c.dataset.level) ? '★'.repeat(Number(c.dataset.level)) : '☆'; c.toggleAttribute('data-level-dirty', c.dataset.level !== c.dataset.levelOrig); };
+      const paint = () => { const lv = Number(c.dataset.level), red = lv >= RED_TRAIT_LEVEL; lb.textContent = red ? '★' : traitLevelLabel(lv); lb.classList.toggle('red', red); lb.setAttribute('aria-label', `${label(id)}: ${traitLevelLabel(lv)}`); c.toggleAttribute('data-level-dirty', c.dataset.level !== c.dataset.levelOrig); };
       c.dataset.level = c.dataset.levelOrig = String(mode === 'existing' ? Math.max(0, level.of(id) || 0) : 0);
       lb.addEventListener('click', () => { c.dataset.level = String((Number(c.dataset.level) + 1) % Math.max(n, Number(c.dataset.levelOrig) + 1)); paint(); onChange(); });
       c._paintLevel = paint;
